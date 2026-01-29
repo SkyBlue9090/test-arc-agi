@@ -3,7 +3,88 @@ import numpy as np
 from ArcProblem import ArcProblem
 from ArcData import ArcData
 from ArcSet import ArcSet
+from typing import Callable, Any
 
+class Transformation:
+    """
+    Represents a single atomic transformation that can be applied to a grid
+    Each transformation has a name, a function, and optional parameters
+    """
+    
+    def __init__(self, name: str, func: Callable[[np.ndarray,...], np.ndarray], params: dict = None):
+        """
+        Initializing a transformation with a name, a function, and optional parameters
+        """
+        
+        self.name = name
+        self.func = func
+        self.params = params if params is not None else {}
+        
+    def apply_transform(self, grid: np.ndarray) -> np.ndarray:
+        """
+        Apply this transformation to a grid and returns a transformed grid as numpy array
+        """
+        
+        try:
+            return self.func(grid, **self.params)
+        except Exception as e:
+            # This means the tranformation failed, return the original grid
+            return grid.copy()
+
+class TransformationLibrary:
+    """
+    Collection of all atomic transformations that can be applied to ARC grids.
+    Each method is a static transformation function.
+    """
+    # Spatial Tranformations
+    @staticmethod
+    def horizontal_flip(grid: np.ndarray) -> np.ndarray:
+        """ Flip grid horizontally (left-right)"""
+        return np.fliplr(grid)
+    
+    @staticmethod
+    def vertical_flip(grid: np.ndarray) -> np.ndarray:
+        """Flip grid vertically (up-down)"""
+        return np.flipud(grid)
+    
+    @staticmethod
+    def rotate_90(grid: np.ndarray) -> np.ndarray:
+        """ Rotate 90 degrees counterclockwise"""
+        return np.rot90(grid, k=1)
+    
+    @staticmethod
+    def rotate_180(grid: np.ndarray) -> np.ndarray:
+        """ Rotate 180 degrees"""
+        return np.rot90(grid, k=2)
+    
+    @staticmethod
+    def rotate_270(grid: np.ndarray) -> np.ndarray:
+        """ Rotate 270 degrees counterclockwise"""
+        return np.rot90(grid, k=3)
+    
+    @staticmethod
+    def transpose(grid: np.ndarray) -> np.ndarray:
+        """Transponse the grid (swap rows and columns)"""
+        return grid.T.copy()
+    
+    @staticmethod
+    def rotate(grid: np.ndarray, k: int) -> np.ndarray:
+        """ Rotate k * 90 degrees counterclockwise
+        k=1: 90, k=2:180,k=3: 270
+        """
+        return np.rot90(grid, k)
+    
+    # Color Transformations
+    @staticmethod
+    def color_map(grid: np.ndarray, mapping: dict) -> np.ndarray:
+        """
+        Map colors according to a dictionary
+        Example: {1: 2, 3:4} -> changes all 1s to 2s and all 3s to 4s
+        """
+        result = grid.copy()
+        for old_color, new_color in mapping.items():
+            result[grid == old_color] = new_color
+        return result
 
 class ArcAgent:
     def __init__(self):

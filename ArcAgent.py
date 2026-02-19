@@ -86,6 +86,81 @@ class TransformationLibrary:
             result[grid == old_color] = new_color
         return result
 
+class DifferenceAnalyzer:
+    def analyze_shape(input_grid, output_grid):
+        return {
+            "input_shape": input_grid.shape,
+            "output_shape": output_grid.shape,
+            "shape_changed": input_grid.shape != output_grid.shape
+        }
+
+class BeamSearchEngine:
+    def __init__(self, transforms):
+        self.transforms = transforms
+
+    def search(self, training_sets, max_depth=3, beam_width=50):
+        beam = [[]]
+
+        for depth in range(max_depth):
+            candidates = []
+
+            for program in beam:
+                for transform in self.transforms:
+                    new_program = program + [transform]
+                    candidates.append(new_program)
+
+            scored = [
+                (self.score(p, training_sets), p)
+                for p in candidates
+            ]
+
+            scored.sort(reverse=True, key=lambda x: x[0])
+            beam = [p for _, p in scored[:beam_width]]
+
+            # verification step
+            solutions = [
+                p for p in beam
+                if Verifier.verifies(p, training_sets)
+            ]
+
+            if solutions:
+                return solutions
+
+        return []
+    def score(program, training_sets):
+        score = 0
+
+        for arcset in training_sets:
+            inp = arcset.get_input_data().data()
+            out = arcset.get_output_data().data()
+
+            pred = apply_program(program, inp)
+            if pred is None:
+                return -1
+
+            if pred.shape == out.shape:
+                score += 10
+
+            score += np.sum(pred == out)
+
+        return score
+class Verifier:
+    @staticmethod
+    def verifies(program, training_sets):
+        for arcset in training_sets:
+            inp = arcset.get_input_data().data()
+            out = arcset.get_output_data().data()
+
+            pred = apply_program(program, inp)
+
+            if pred is None:
+                return False
+
+            if not np.array_equal(pred, out):
+                return False
+
+        return True
+
 class ArcAgent:
     def __init__(self):
         """

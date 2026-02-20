@@ -243,6 +243,71 @@ class TransformationLibrary:
                     result[r, c] = 2
 
         return result
+    
+    @staticmethod
+    def compare_halves_intersection(grid: np.ndarray) -> np.ndarray:
+        """
+        Split grid at horizontal row of color 4.
+        Return grid of top-half size where cells are 3
+        if both halves are non-zero at that position.
+        """
+        rows, cols = grid.shape
+
+        # Find divider row (must be full row of 4s)
+        divider = None
+        for r in range(rows):
+            if np.all(grid[r] == 4):
+                divider = r
+                break
+
+        if divider is None:
+            return None
+
+        top = grid[:divider]
+        bottom = grid[divider+1:]
+
+        if top.shape != bottom.shape:
+            return None
+
+        result = np.zeros_like(top)
+
+        for r in range(top.shape[0]):
+            for c in range(cols):
+                if top[r, c] != 0 and bottom[r, c] != 0:
+                    result[r, c] = 3
+
+        return result
+    @staticmethod
+    def compare_halves_zero_intersection(grid: np.ndarray) -> np.ndarray:
+        """
+        Split grid at horizontal row of color 4.
+        Return grid where cells are 3 if both halves are zero.
+        """
+        rows, cols = grid.shape
+
+        divider = None
+        for r in range(rows):
+            if np.all(grid[r] == 4):
+                divider = r
+                break
+
+        if divider is None:
+            return None
+
+        top = grid[:divider]
+        bottom = grid[divider+1:]
+
+        if top.shape != bottom.shape:
+            return None
+
+        result = np.zeros_like(top)
+
+        for r in range(top.shape[0]):
+            for c in range(cols):
+                if top[r, c] == 0 and bottom[r, c] == 0:
+                    result[r, c] = 3
+
+        return result
     # Color Transformations
     @staticmethod
     def color_map(grid: np.ndarray, mapping: dict) -> np.ndarray:
@@ -552,6 +617,19 @@ class ArcAgent:
             Transformation("mirror_lr", TransformationLibrary.mirror_lr),
             Transformation("mirror_rl", TransformationLibrary.mirror_rl),
         ])
+        transforms.append(
+            Transformation(
+                "compare_halves_intersection",
+                TransformationLibrary.compare_halves_intersection
+            )
+        )
+
+        transforms.append(
+            Transformation(
+                "compare_halves_zero_intersection",
+                TransformationLibrary.compare_halves_zero_intersection
+            )
+        )
 
         for dr in [-1, 0, 1]:
             for dc in [-1, 0, 1]:

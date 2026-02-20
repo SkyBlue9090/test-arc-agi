@@ -249,7 +249,7 @@ class BeamSearchEngine:
         return []
     
     def score(self, program, training_sets):
-        total_score = 0
+        scores = []
 
         for arcset in training_sets:
             inp = arcset.get_input_data().data()
@@ -260,24 +260,25 @@ class BeamSearchEngine:
             if pred is None:
                 return -1000
 
-            # Heavy penalty if wrong shape
+            # Shape penalty
             if pred.shape != out.shape:
-                total_score -= 100
+                scores.append(-100)
                 continue
-            else:
-                total_score += 50  # bonus for correct shape
 
-            # Bonus if number of colors matches
-            if len(np.unique(pred)) == len(np.unique(out)):
-                total_score += 20
+            score = 0
+
+            # Shape match bonus
+            score += 50
 
             # Pixel accuracy
             correct = np.sum(pred == out)
             total = out.size
+            score += (correct / total) * 100
 
-            total_score += (correct / total) * 100
+            scores.append(score)
 
-        return total_score
+        # Key change: use MIN score instead of sum
+        return min(scores)
 class Verifier:
     @staticmethod
     def verifies(program, training_sets):

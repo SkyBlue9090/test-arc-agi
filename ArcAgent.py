@@ -11,7 +11,7 @@ class Transformation:
     Each transformation has a name, a function, and optional parameters
     """
     
-    def __init__(self, name: str, func: Callable[[np.ndarray,...], np.ndarray], params: dict = None):
+    def __init__(self, name: str, func: Callable[..., np.ndarray], params: dict = None):
         """
         Initializing a transformation with a name, a function, and optional parameters
         """
@@ -28,8 +28,8 @@ class Transformation:
         try:
             return self.func(grid, **self.params)
         except Exception as e:
-            # This means the tranformation failed, return the original grid
-            return grid.copy()
+            # This means the tranformation failed
+            return None
 
 class TransformationLibrary:
     """
@@ -73,7 +73,19 @@ class TransformationLibrary:
         k=1: 90, k=2:180,k=3: 270
         """
         return np.rot90(grid, k)
-    
+    @staticmethod
+    def crop_nonzero(grid: np.ndarray) -> np.ndarray:
+        rows = np.any(grid != 0, axis=1)
+        cols = np.any(grid != 0, axis=0)
+
+        if not rows.any() or not cols.any():
+            return grid
+
+        rmin, rmax = np.where(rows)[0][[0, -1]]
+        cmin, cmax = np.where(cols)[0][[0, -1]]
+
+        return grid[rmin:rmax+1, cmin:cmax+1]
+
     # Color Transformations
     @staticmethod
     def color_map(grid: np.ndarray, mapping: dict) -> np.ndarray:
@@ -85,6 +97,114 @@ class TransformationLibrary:
         for old_color, new_color in mapping.items():
             result[grid == old_color] = new_color
         return result
+    @staticmethod
+    def fill_color(grid: np.ndarray, color: int) -> np.ndarray:
+        return np.full_like(grid, color)
+
+def detect_pure_rotation(training_sets):
+    for k in [1,2,3]:
+        all_match = True
+
+        for arcset in training_sets:
+            inp = arcset.get_input_data().data()
+            out = arcset.get_output_data().data()
+
+            if not np.array_equal(np.rot90(inp, k), out):
+                all_match = False
+                break
+
+        if all_match:
+            return k
+
+    return None
+
+
+def detect_color_mapping(training_sets):
+    global_mapping = {}
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        if inp.shape != out.shape:
+            return None
+
+        for in_color, out_color in zip(inp.flatten(), out.flatten()):
+            if in_color in global_mapping:
+                if global_mapping[in_color] != out_color:
+                    return None
+            else:
+                global_mapping[in_color] = out_color
+
+    # remove identity mappings
+    mapping = {
+        k: v for k, v in global_mapping.items()
+        if k != v
+    }
+
+    return mapping if mapping else None
+def detect_object_count_change(training_sets):
+    counts = []
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        in_objs = len(find_objects(inp))
+        out_objs = len(find_objects(out))
+
+        counts.append((in_objs, out_objs))
+
+    return counts
+
+def detect_uniform_output(training_sets):
+    colors = []
+
+    for arcset in training_sets:
+        out = arcset.get_output_data().data()
+        if len(np.unique(out)) == 1:
+            colors.append(np.unique(out)[0])
+        else:
+            return None
+
+    if len(set(colors)) == 1:
+        return colors[0]
+
+    return None
+
+def find_objects(grid):
+    visited = np.zeros_like(grid, dtype=bool)
+    objects = []
+
+    rows, cols = grid.shape
+
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r, c] != 0 and not visited[r, c]:
+                stack = [(r, c)]
+                obj_pixels = []
+
+                while stack:
+                    rr, cc = stack.pop()
+                    if (
+                        0 <= rr < rows and
+                        0 <= cc < cols and
+                        not visited[rr, cc] and
+                        grid[rr, cc] != 0
+                    ):
+                        visited[rr, cc] = True
+                        obj_pixels.append((rr, cc))
+
+                        stack.extend([
+                            (rr+1, cc),
+                            (rr-1, cc),
+                            (rr, cc+1),
+                            (rr, cc-1)
+                        ])
+
+                objects.append(obj_pixels)
+
+    return objects
 
 class DifferenceAnalyzer:
     def analyze_shape(input_grid, output_grid):
@@ -98,7 +218,7 @@ class BeamSearchEngine:
     def __init__(self, transforms):
         self.transforms = transforms
 
-    def search(self, training_sets, max_depth=3, beam_width=50):
+    def search(self, training_sets, max_depth=3, beam_width=20):
         beam = [[]]
 
         for depth in range(max_depth):
@@ -106,29 +226,35 @@ class BeamSearchEngine:
 
             for program in beam:
                 for transform in self.transforms:
+
+                    # Prevent immediate repetition
+                    if program and program[-1].name == transform.name:
+                        continue
+
                     new_program = program + [transform]
                     candidates.append(new_program)
+
+            if not candidates:
+                break
 
             scored = [
                 (self.score(p, training_sets), p)
                 for p in candidates
             ]
 
+            # Check ALL candidates before pruning
+            for _, program in scored:
+                if Verifier.verifies(program, training_sets):
+                    return [program]
+
+            # Then prune
             scored.sort(reverse=True, key=lambda x: x[0])
             beam = [p for _, p in scored[:beam_width]]
 
-            # verification step
-            solutions = [
-                p for p in beam
-                if Verifier.verifies(p, training_sets)
-            ]
-
-            if solutions:
-                return solutions
-
         return []
-    def score(program, training_sets):
-        score = 0
+
+    def score(self, program, training_sets):
+        total_score = 0
 
         for arcset in training_sets:
             inp = arcset.get_input_data().data()
@@ -136,14 +262,21 @@ class BeamSearchEngine:
 
             pred = apply_program(program, inp)
             if pred is None:
-                return -1
+                return -1000
 
-            if pred.shape == out.shape:
-                score += 10
+            # Heavy penalty for wrong shape
+            if pred.shape != out.shape:
+                total_score -= 100
+                continue
 
-            score += np.sum(pred == out)
+            correct = np.sum(pred == out)
+            total = out.size
 
-        return score
+            total_score += (correct / total) * 100
+
+
+
+        return total_score
 class Verifier:
     @staticmethod
     def verifies(program, training_sets):
@@ -160,7 +293,13 @@ class Verifier:
                 return False
 
         return True
-
+    
+def apply_program(program, grid):
+        for t in program:
+            grid = t.apply_transform(grid)
+            if grid is None:
+                return None
+        return grid
 class ArcAgent:
     def __init__(self):
         """
@@ -185,55 +324,81 @@ class ArcAgent:
         is considered an ERROR and the test will be automatically
         marked as INCORRECT.
         """
-        ex_training_sets = [
-            ArcSet(
-                ArcData(np.array([
-                    [3, 3, 8],
-                    [3, 7, 0],
-                    [5, 0, 0],
-                ])),
-                ArcData(np.array([
-                    [0, 0, 5],
-                    [0, 7, 3],
-                    [8, 3, 3],
-                ]))
-            ),
-            ArcSet(
-                ArcData(np.array([
-                    [5, 5, 2],
-                    [1, 0, 0],
-                    [0, 0, 0],
-                ])),
-                ArcData(np.array([
-                    [0, 0, 0],
-                    [0, 0, 1],
-                    [2, 5, 5],
-                ]))
-            )
-        ]
-        current_arcproblem_training = arc_problem.training_set()
-        is_problem = True
-        if len(ex_training_sets) == len(current_arcproblem_training):
-            for a, b in enumerate(ex_training_sets):
-                if not b.__eq__(current_arcproblem_training[a]):
-                    is_problem = False
-        else:
-            is_problem = False
-        predictions: list[np.ndarray] = list()
-
         '''
         The next 2 lines are only an example of how to populate the predictions list.
         This will just be an empty answer the size of the input data;
         delete it before you start adding your own predictions.
         '''
         # output = np.zeros_like(arc_problem.test_set().get_input_data().data())
-        if is_problem:
-            output = np.copy(arc_problem.test_set().get_input_data().data())
-            output = np.rot90(output, k=2)
-            predictions.append(output)
-        else:
-            output = np.zeros_like(arc_problem.test_set().get_input_data().data())
-            predictions.append(output)
         # predictions.append(output)
+        training_sets = arc_problem.training_set()
+        shape_changed = all(
+        DifferenceAnalyzer.analyze_shape(
+            arcset.get_input_data().data(),
+            arcset.get_output_data().data()
+        )["shape_changed"]
+        for arcset in training_sets
+)
 
-        return predictions
+
+        transforms = [
+            Transformation("rot90", TransformationLibrary.rotate_90),
+            Transformation("rot180", TransformationLibrary.rotate_180),
+            Transformation("rot270", TransformationLibrary.rotate_270),
+            Transformation("flip_h", TransformationLibrary.horizontal_flip),
+            Transformation("flip_v", TransformationLibrary.vertical_flip),
+            Transformation("identity", lambda g: g.copy()),
+        ]
+
+        if shape_changed:
+            transforms.append(
+                Transformation("crop", TransformationLibrary.crop_nonzero)
+            )
+
+        rotation_k = detect_pure_rotation(training_sets)
+        if rotation_k is not None:
+            test_input = arc_problem.test_set().get_input_data().data()
+            return [np.rot90(test_input, rotation_k)]
+
+        mapping = detect_color_mapping(training_sets)
+
+        if mapping:
+            transforms.append(
+                Transformation(
+                    "color_map",
+                    TransformationLibrary.color_map,
+                    {"mapping": mapping}
+                )
+            )
+        
+        color = detect_uniform_output(training_sets)
+        if color is not None:
+            transforms.append(
+                Transformation(
+                    "fill_color",
+                    TransformationLibrary.fill_color,
+                    {"color": color}
+                )
+            )
+
+        engine = BeamSearchEngine(transforms)
+
+        solutions = engine.search(training_sets)
+
+        predictions = []
+
+        test_input = arc_problem.test_set().get_input_data().data()
+
+        for program in solutions[:3]:
+            grid = test_input.copy()
+            for t in program:
+                grid = t.apply_transform(grid)
+                if grid is None:
+                    break
+            if grid is not None:
+                predictions.append(grid)
+
+        if not predictions:
+            predictions.append(np.zeros_like(test_input))
+
+        return predictions[:3]

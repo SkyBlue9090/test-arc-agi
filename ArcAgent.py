@@ -159,6 +159,62 @@ class TransformationLibrary:
                         result[nr, nc] = grid[r, c]
 
         return result
+    
+    @staticmethod
+    def mirror_ud(grid: np.ndarray) -> np.ndarray:
+        rows = grid.shape[0]
+        mid = rows // 2
+
+        result = grid.copy()
+
+        # Top half
+        top = grid[:mid]
+
+        # Reflect vertically (flip up-down)
+        reflected = np.flipud(top)
+
+        result[mid:mid + reflected.shape[0]] = reflected
+
+        return result
+    @staticmethod
+    def mirror_du(grid: np.ndarray) -> np.ndarray:
+        rows = grid.shape[0]
+        mid = rows // 2
+
+        result = grid.copy()
+
+        bottom = grid[mid:]
+        reflected = np.flipud(bottom)
+
+        result[:reflected.shape[0]] = reflected
+
+        return result
+    @staticmethod
+    def mirror_lr(grid: np.ndarray) -> np.ndarray:
+        cols = grid.shape[1]
+        mid = cols // 2
+
+        result = grid.copy()
+
+        left = grid[:, :mid]
+        reflected = np.fliplr(left)
+
+        result[:, mid:mid + reflected.shape[1]] = reflected
+
+        return result
+    @staticmethod
+    def mirror_rl(grid: np.ndarray) -> np.ndarray:
+        cols = grid.shape[1]
+        mid = cols // 2
+
+        result = grid.copy()
+
+        right = grid[:, mid:]
+        reflected = np.fliplr(right)
+
+        result[:, :reflected.shape[1]] = reflected
+
+        return result
     # Color Transformations
     @staticmethod
     def color_map(grid: np.ndarray, mapping: dict) -> np.ndarray:
@@ -461,6 +517,12 @@ class ArcAgent:
         transforms.append(
             Transformation("remove_bg", TransformationLibrary.remove_most_common_color)
         )
+        transforms.extend([
+            Transformation("mirror_ud", TransformationLibrary.mirror_ud),
+            Transformation("mirror_du", TransformationLibrary.mirror_du),
+            Transformation("mirror_lr", TransformationLibrary.mirror_lr),
+            Transformation("mirror_rl", TransformationLibrary.mirror_rl),
+        ])
 
         for dr in [-1, 0, 1]:
             for dc in [-1, 0, 1]:
@@ -514,7 +576,7 @@ class ArcAgent:
             )
         # Beam search
         engine = BeamSearchEngine(transforms)
-        solutions = engine.search(training_sets, max_depth=4, beam_width=30)
+        solutions = engine.search(training_sets, max_depth=4, beam_width=25)
 
         predictions = []
 

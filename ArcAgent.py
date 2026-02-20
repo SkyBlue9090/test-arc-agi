@@ -215,6 +215,34 @@ class TransformationLibrary:
         result[:, :reflected.shape[1]] = reflected
 
         return result
+    @staticmethod
+    def intersect_sides_at_divider(grid: np.ndarray) -> np.ndarray:
+        rows, cols = grid.shape
+
+        # Find divider column (assume single color divider)
+        divider_col = None
+        for c in range(cols):
+            if len(np.unique(grid[:, c])) == 1 and grid[0, c] != 0:
+                divider_col = c
+                break
+
+        if divider_col is None:
+            return None
+
+        left = grid[:, :divider_col]
+        right = grid[:, divider_col+1:]
+
+        if left.shape != right.shape:
+            return None
+
+        result = np.zeros_like(left)
+
+        for r in range(left.shape[0]):
+            for c in range(left.shape[1]):
+                if left[r, c] == 1 and right[r, c] == 1:
+                    result[r, c] = 2
+
+        return result
     # Color Transformations
     @staticmethod
     def color_map(grid: np.ndarray, mapping: dict) -> np.ndarray:
@@ -505,6 +533,7 @@ class ArcAgent:
             Transformation("transpose", TransformationLibrary.transpose),
             Transformation("crop", TransformationLibrary.crop_nonzero),
             Transformation("align_top_left", TransformationLibrary.align_top_left),
+            Transformation("intersect_sides", TransformationLibrary.intersect_sides_at_divider),
         ]
 
         transforms.append(

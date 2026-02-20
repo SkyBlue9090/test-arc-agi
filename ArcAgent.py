@@ -85,6 +85,26 @@ class TransformationLibrary:
         cmin, cmax = np.where(cols)[0][[0, -1]]
 
         return grid[rmin:rmax+1, cmin:cmax+1]
+    @staticmethod
+    def align_top_left(grid: np.ndarray) -> np.ndarray:
+        objects = find_objects(grid)
+        if not objects:
+            return grid
+
+        # combine all nonzero pixels
+        coords = [(r, c) for obj in objects for (r, c) in obj]
+
+        rows = [r for r, _ in coords]
+        cols = [c for _, c in coords]
+
+        rmin, cmin = min(rows), min(cols)
+
+        result = np.zeros_like(grid)
+
+        for r, c in coords:
+            result[r - rmin, c - cmin] = grid[r, c]
+
+        return result
 
     # Color Transformations
     @staticmethod
@@ -363,6 +383,7 @@ class ArcAgent:
             Transformation("flip_v", TransformationLibrary.vertical_flip),
             Transformation("transpose", TransformationLibrary.transpose),
             Transformation("crop", TransformationLibrary.crop_nonzero),
+            Transformation("align_top_left", TransformationLibrary.align_top_left),
         ]
 
         # Fast path: pure rotation

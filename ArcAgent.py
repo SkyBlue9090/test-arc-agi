@@ -218,7 +218,7 @@ class BeamSearchEngine:
     def __init__(self, transforms):
         self.transforms = transforms
 
-    def search(self, training_sets, max_depth=3, beam_width=20):
+    def search(self, training_sets, max_depth=4, beam_width=30):
         beam = [[]]
 
         for depth in range(max_depth):
@@ -226,11 +226,6 @@ class BeamSearchEngine:
 
             for program in beam:
                 for transform in self.transforms:
-
-                    # Prevent immediate repetition
-                    if program and program[-1].name == transform.name:
-                        continue
-
                     new_program = program + [transform]
                     candidates.append(new_program)
 
@@ -242,17 +237,17 @@ class BeamSearchEngine:
                 for p in candidates
             ]
 
-            # Check ALL candidates before pruning
+            # First check if any candidate perfectly solves training
             for _, program in scored:
                 if Verifier.verifies(program, training_sets):
                     return [program]
 
-            # Then prune
+            # Otherwise prune to beam width
             scored.sort(reverse=True, key=lambda x: x[0])
             beam = [p for _, p in scored[:beam_width]]
 
         return []
-
+    
     def score(self, program, training_sets):
         total_score = 0
 
@@ -261,20 +256,26 @@ class BeamSearchEngine:
             out = arcset.get_output_data().data()
 
             pred = apply_program(program, inp)
+
             if pred is None:
                 return -1000
 
-            # Heavy penalty for wrong shape
+            # Heavy penalty if wrong shape
             if pred.shape != out.shape:
                 total_score -= 100
                 continue
+            else:
+                total_score += 50  # bonus for correct shape
 
+            # Bonus if number of colors matches
+            if len(np.unique(pred)) == len(np.unique(out)):
+                total_score += 20
+
+            # Pixel accuracy
             correct = np.sum(pred == out)
             total = out.size
 
             total_score += (correct / total) * 100
-
-
 
         return total_score
 class Verifier:
@@ -300,6 +301,23 @@ def apply_program(program, grid):
             if grid is None:
                 return None
         return grid
+def detect_single_color_replacement(training_sets):
+    color = None
+
+    for arcset in training_sets:
+        out = arcset.get_output_data().data()
+
+        unique_colors = np.unique(out)
+
+        if len(unique_colors) != 1:
+            return None
+
+        if color is None:
+            color = unique_colors[0]
+        elif color != unique_colors[0]:
+            return None
+
+    return color
 class ArcAgent:
     def __init__(self):
         """
@@ -332,36 +350,27 @@ class ArcAgent:
         # output = np.zeros_like(arc_problem.test_set().get_input_data().data())
         # predictions.append(output)
         training_sets = arc_problem.training_set()
-        shape_changed = all(
-        DifferenceAnalyzer.analyze_shape(
-            arcset.get_input_data().data(),
-            arcset.get_output_data().data()
-        )["shape_changed"]
-        for arcset in training_sets
-)
+        test_input = arc_problem.test_set().get_input_data().data()
 
-
+        # Base transforms (always included)
         transforms = [
+            Transformation("identity", lambda g: g.copy()),
             Transformation("rot90", TransformationLibrary.rotate_90),
             Transformation("rot180", TransformationLibrary.rotate_180),
             Transformation("rot270", TransformationLibrary.rotate_270),
             Transformation("flip_h", TransformationLibrary.horizontal_flip),
             Transformation("flip_v", TransformationLibrary.vertical_flip),
-            Transformation("identity", lambda g: g.copy()),
+            Transformation("transpose", TransformationLibrary.transpose),
+            Transformation("crop", TransformationLibrary.crop_nonzero),
         ]
 
-        if shape_changed:
-            transforms.append(
-                Transformation("crop", TransformationLibrary.crop_nonzero)
-            )
-
+        # Fast path: pure rotation
         rotation_k = detect_pure_rotation(training_sets)
         if rotation_k is not None:
-            test_input = arc_problem.test_set().get_input_data().data()
             return [np.rot90(test_input, rotation_k)]
 
+        # Color mapping detection
         mapping = detect_color_mapping(training_sets)
-
         if mapping:
             transforms.append(
                 Transformation(
@@ -370,24 +379,23 @@ class ArcAgent:
                     {"mapping": mapping}
                 )
             )
-        
-        color = detect_uniform_output(training_sets)
-        if color is not None:
+
+        # Uniform output detection
+        single_color = detect_single_color_replacement(training_sets)
+        if single_color is not None:
             transforms.append(
                 Transformation(
                     "fill_color",
                     TransformationLibrary.fill_color,
-                    {"color": color}
+                    {"color": single_color}
                 )
             )
 
+        # Beam search
         engine = BeamSearchEngine(transforms)
-
-        solutions = engine.search(training_sets)
+        solutions = engine.search(training_sets, max_depth=4, beam_width=30)
 
         predictions = []
-
-        test_input = arc_problem.test_set().get_input_data().data()
 
         for program in solutions[:3]:
             grid = test_input.copy()
@@ -395,9 +403,11 @@ class ArcAgent:
                 grid = t.apply_transform(grid)
                 if grid is None:
                     break
+
             if grid is not None:
                 predictions.append(grid)
 
+        # Fallback (required by autograder)
         if not predictions:
             predictions.append(np.zeros_like(test_input))
 

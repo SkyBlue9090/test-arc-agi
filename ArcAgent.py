@@ -106,6 +106,59 @@ class TransformationLibrary:
 
         return result
 
+    @staticmethod
+    def extract_largest_object(grid: np.ndarray) -> np.ndarray:
+        objects = find_objects(grid)
+        if not objects:
+            return grid
+
+        largest = max(objects, key=len)
+
+        mask = np.zeros_like(grid)
+        for r, c in largest:
+            mask[r, c] = grid[r, c]
+
+        return TransformationLibrary.crop_nonzero(mask)
+    @staticmethod
+    def extract_smallest_object(grid: np.ndarray) -> np.ndarray:
+        objects = find_objects(grid)
+        if not objects:
+            return grid
+
+        smallest = min(objects, key=len)
+
+        mask = np.zeros_like(grid)
+        for r, c in smallest:
+            mask[r, c] = grid[r, c]
+
+        return TransformationLibrary.crop_nonzero(mask)
+    @staticmethod
+    def remove_most_common_color(grid: np.ndarray) -> np.ndarray:
+        values, counts = np.unique(grid, return_counts=True)
+        most_common = values[np.argmax(counts)]
+
+        result = grid.copy()
+        result[result == most_common] = 0
+        return result
+    @staticmethod
+    def keep_color(grid: np.ndarray, color: int) -> np.ndarray:
+        result = np.zeros_like(grid)
+        result[grid == color] = color
+        return result
+
+    @staticmethod
+    def shift(grid: np.ndarray, dr: int, dc: int) -> np.ndarray:
+        result = np.zeros_like(grid)
+        rows, cols = grid.shape
+
+        for r in range(rows):
+            for c in range(cols):
+                if grid[r, c] != 0:
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < rows and 0 <= nc < cols:
+                        result[nr, nc] = grid[r, c]
+
+        return result
     # Color Transformations
     @staticmethod
     def color_map(grid: np.ndarray, mapping: dict) -> np.ndarray:
@@ -120,6 +173,8 @@ class TransformationLibrary:
     @staticmethod
     def fill_color(grid: np.ndarray, color: int) -> np.ndarray:
         return np.full_like(grid, color)
+    
+    
 
 def detect_pure_rotation(training_sets):
     for k in [1,2,3]:
@@ -294,6 +349,16 @@ class BeamSearchEngine:
             correct = np.sum(pred == out)
             total = out.size
             score += (correct / total) * 100
+            # Object count reward
+            if len(find_objects(pred)) == len(find_objects(out)):
+                score += 30
+
+            # Bounding box size reward
+            pred_crop = TransformationLibrary.crop_nonzero(pred)
+            out_crop = TransformationLibrary.crop_nonzero(out)
+
+            if pred_crop.shape == out_crop.shape:
+                score += 20
 
             scores.append(score)
 
@@ -386,6 +451,27 @@ class ArcAgent:
             Transformation("align_top_left", TransformationLibrary.align_top_left),
         ]
 
+        transforms.append(
+            Transformation("largest_obj", TransformationLibrary.extract_largest_object)
+        )
+        transforms.append(
+            Transformation("smallest_obj", TransformationLibrary.extract_smallest_object)
+        )
+
+        transforms.append(
+            Transformation("remove_bg", TransformationLibrary.remove_most_common_color)
+        )
+
+        for dr in [-1, 0, 1]:
+            for dc in [-1, 0, 1]:
+                if dr != 0 or dc != 0:
+                    transforms.append(
+                        Transformation(
+                            f"shift_{dr}_{dc}",
+                            TransformationLibrary.shift,
+                            {"dr": dr, "dc": dc}
+                        )
+                    )
         # Fast path: pure rotation
         rotation_k = detect_pure_rotation(training_sets)
         if rotation_k is not None:
@@ -413,6 +499,19 @@ class ArcAgent:
                 )
             )
 
+
+        colors = set()
+        for arcset in training_sets:
+            colors.update(np.unique(arcset.get_input_data().data()))
+
+        for color in colors:
+            transforms.append(
+                Transformation(
+                    f"keep_color_{color}",
+                    TransformationLibrary.keep_color,
+                    {"color": color}
+                )
+            )
         # Beam search
         engine = BeamSearchEngine(transforms)
         solutions = engine.search(training_sets, max_depth=4, beam_width=30)

@@ -734,7 +734,7 @@ class ArcAgent:
             if grid is not None:
                 predictions.append(grid)
 
-        # Fallback (required by autograder)
+        # Fallback
         if not predictions:
             predictions.append(np.zeros_like(test_input))
 

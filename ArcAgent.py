@@ -339,6 +339,7 @@ class TransformationLibrary:
                     result[r, c] = 3
 
         return result
+    
     # Color Transformations
     @staticmethod
     def color_map(grid: np.ndarray, mapping: dict) -> np.ndarray:
@@ -353,8 +354,102 @@ class TransformationLibrary:
     @staticmethod
     def fill_color(grid: np.ndarray, color: int) -> np.ndarray:
         return np.full_like(grid, color)
+    @staticmethod
+    def recolor_border(grid: np.ndarray) -> np.ndarray:
+        result = grid.copy()
+        rows, cols = grid.shape
+
+        for r in range(rows):
+            for c in range(cols):
+                if grid[r, c] != 0:
+                    neighbors = [
+                        (r+1, c), (r-1, c),
+                        (r, c+1), (r, c-1)
+                    ]
+                    for nr, nc in neighbors:
+                        if 0 <= nr < rows and 0 <= nc < cols:
+                            if grid[nr, nc] == 0:
+                                result[r, c] = 9  # placeholder color
+                                break
+
+        return result
+    @staticmethod
+    def fill_bounding_box(grid: np.ndarray) -> np.ndarray:
+        rows = np.any(grid != 0, axis=1)
+        cols = np.any(grid != 0, axis=0)
+
+        if not rows.any() or not cols.any():
+            return grid
+
+        rmin, rmax = np.where(rows)[0][[0, -1]]
+        cmin, cmax = np.where(cols)[0][[0, -1]]
+
+        result = np.zeros_like(grid)
+
+        # fill entire bounding box with most frequent color
+        values, counts = np.unique(grid[grid != 0], return_counts=True)
+        fill_color = values[np.argmax(counts)]
+
+        result[rmin:rmax+1, cmin:cmax+1] = fill_color
+        return result
+    @staticmethod
+    def swap_inner_outer(grid: np.ndarray) -> np.ndarray:
+        result = grid.copy()
+
+        rows, cols = grid.shape
+        center_r, center_c = rows // 2, cols // 2
+
+        center_color = grid[center_r, center_c]
+
+        # find border color
+        border_color = None
+        for r in range(rows):
+            for c in range(cols):
+                if r in [0, rows-1] or c in [0, cols-1]:
+                    if grid[r, c] != 0:
+                        border_color = grid[r, c]
+                        break
+
+        if border_color is None:
+            return grid
+
+        result[grid == center_color] = border_color
+        result[grid == border_color] = center_color
+
+        return result
+    @staticmethod
+    def recolor_object_interior(grid: np.ndarray) -> np.ndarray:
+        objects = find_objects(grid)
+        result = grid.copy()
+
+        for obj in objects:
+            interior = get_object_interior(grid, obj)
+
+            # choose a new color (example: smallest nonzero color + 1)
+            values = np.unique(grid[grid != 0])
+            new_color = (max(values) + 1) % 10
+
+            for r, c in interior:
+                result[r, c] = new_color
+
+        return result
     
-    
+def get_object_interior(grid, obj_pixels):
+    interior = []
+
+    for r, c in obj_pixels:
+        neighbors = [
+            (r+1,c),(r-1,c),(r,c+1),(r,c-1)
+        ]
+        if all(
+            0 <= nr < grid.shape[0] and
+            0 <= nc < grid.shape[1] and
+            grid[nr,nc] != 0
+            for nr,nc in neighbors
+        ):
+            interior.append((r,c))
+
+    return interior
 
 def detect_pure_rotation(training_sets):
     for k in [1,2,3]:
@@ -667,6 +762,32 @@ class ArcAgent:
                 TransformationLibrary.compare_halves_union
             )
         )
+        transforms.append(
+            Transformation(
+                "recolor_border",
+                TransformationLibrary.recolor_border
+            )
+        )
+        transforms.append(
+            Transformation(
+                "fill_bounding_box",
+                TransformationLibrary.fill_bounding_box
+            )
+        )
+        transforms.append(
+            Transformation(
+                "swap_inner_outer",
+                TransformationLibrary.swap_inner_outer
+            )
+        )
+        transforms.append(
+            Transformation(
+                "recolor_interior",
+                TransformationLibrary.recolor_object_interior
+            )
+        )
+
+         
 
         for dr in [-1, 0, 1]:
             for dc in [-1, 0, 1]:

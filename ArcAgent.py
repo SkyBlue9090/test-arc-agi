@@ -698,13 +698,19 @@ def select_relevant_transforms(training_sets, transforms):
 
             # If transform improves similarity, keep it
             if pred.shape == out.shape:
-                match_before = np.sum(inp == out)
                 match_after = np.sum(pred == out)
+            else:
+                # reward getting closer in size
+                match_after = -abs(pred.size - out.size)
 
-                if match_after > match_before:
-                    useful = True
-                    break
+            if inp.shape == out.shape:
+                match_before = np.sum(inp == out)
+            else:
+                match_before = -abs(inp.size - out.size)
 
+            if match_after > match_before:
+                useful = True
+                break
         if useful:
             selected.append(t)
 

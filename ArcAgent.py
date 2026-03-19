@@ -339,7 +339,32 @@ class TransformationLibrary:
                     result[r, c] = 3
 
         return result
-    
+    @staticmethod
+    def stack_objects_vertically(grid: np.ndarray) -> np.ndarray:
+        objects = find_objects(grid)
+        if not objects:
+            return grid
+
+        result = []
+        for obj in objects:
+            mask = np.zeros_like(grid)
+            for r, c in obj:
+                mask[r, c] = grid[r, c]
+            cropped = TransformationLibrary.crop_nonzero(mask)
+            result.append(cropped)
+
+        # stack vertically
+        height = sum(o.shape[0] for o in result)
+        width = max(o.shape[1] for o in result)
+
+        final = np.zeros((height, width), dtype=grid.dtype)
+
+        r_offset = 0
+        for o in result:
+            final[r_offset:r_offset+o.shape[0], :o.shape[1]] = o
+            r_offset += o.shape[0]
+
+        return final
     # Color Transformations
     @staticmethod
     def color_map(grid: np.ndarray, mapping: dict) -> np.ndarray:
@@ -434,6 +459,22 @@ class TransformationLibrary:
 
             for r, c in interior:
                 result[r, c] = new_color
+
+        return result
+    @staticmethod
+    def fill_holes(grid: np.ndarray) -> np.ndarray:
+        result = grid.copy()
+        rows, cols = grid.shape
+
+        for r in range(1, rows-1):
+            for c in range(1, cols-1):
+                if grid[r, c] == 0:
+                    neighbors = [
+                        grid[r+1, c], grid[r-1, c],
+                        grid[r, c+1], grid[r, c-1]
+                    ]
+                    if all(n == neighbors[0] and n != 0 for n in neighbors):
+                        result[r, c] = neighbors[0]
 
         return result
     
@@ -637,6 +678,41 @@ class BeamSearchEngine:
 
             if pred_crop.shape == out_crop.shape:
                 score += 20
+            # Color distribution similarity
+            pred_colors, pred_counts = np.unique(pred, return_counts=True)
+            out_colors, out_counts = np.unique(out, return_counts=True)
+
+            if len(pred_colors) == len(out_colors):
+                score += 10
+
+            if set(np.unique(pred)) == set(np.unique(out)):
+                score += 20
+
+            # Reward matching dominant color
+            if pred_counts.argmax() == out_counts.argmax():
+                score += 10
+            # Strong penalty if too empty
+            if np.count_nonzero(pred) < np.count_nonzero(out) * 0.5:
+                score -= 50
+
+            # Strong penalty if too filled
+            if np.count_nonzero(pred) > np.count_nonzero(out) * 2:
+                score -= 50
+
+            names = [t.name for t in program]
+
+            # Reward common useful combos
+            if "crop" in names and "largest_obj" in names:
+                score += 20
+
+            if "remove_bg" in names and "crop" in names:
+                score += 20
+
+            if "keep_color" in " ".join(names):
+                score += 10
+            
+            overlap = np.logical_and(pred != 0, out != 0)
+            score += np.sum(overlap) / out.size * 50
 
             scores.append(score)
 
@@ -823,7 +899,7 @@ class ArcAgent:
                 TransformationLibrary.recolor_object_interior
             )
         )
-
+        Transformation("stack_objects", TransformationLibrary.stack_objects_vertically)
          
 
         for dr in [-1, 0, 1]:
@@ -894,7 +970,7 @@ class ArcAgent:
         # Beam search
         filtered = select_relevant_transforms(training_sets, transforms)
         engine = BeamSearchEngine(filtered)
-        solutions = engine.search(training_sets, max_depth=5, beam_width=20)
+        solutions = engine.search(training_sets, max_depth=5, beam_width=40)
 
         predictions = []
 

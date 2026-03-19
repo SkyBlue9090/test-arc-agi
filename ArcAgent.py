@@ -369,7 +369,10 @@ class TransformationLibrary:
                     for nr, nc in neighbors:
                         if 0 <= nr < rows and 0 <= nc < cols:
                             if grid[nr, nc] == 0:
-                                result[r, c] = 9  # placeholder color
+                                values = np.unique(grid[grid != 0])
+                                new_color = values[-1]  # reuse existing color
+
+                                result[r, c] = new_color
                                 break
 
         return result
@@ -679,6 +682,34 @@ def detect_single_color_replacement(training_sets):
             return None
 
     return color
+def select_relevant_transforms(training_sets, transforms):
+    selected = []
+
+    for t in transforms:
+        useful = False
+
+        for arcset in training_sets:
+            inp = arcset.get_input_data().data()
+            out = arcset.get_output_data().data()
+
+            pred = t.apply_transform(inp)
+            if pred is None:
+                continue
+
+            # If transform improves similarity, keep it
+            if pred.shape == out.shape:
+                match_before = np.sum(inp == out)
+                match_after = np.sum(pred == out)
+
+                if match_after > match_before:
+                    useful = True
+                    break
+
+        if useful:
+            selected.append(t)
+
+    # fallback if nothing selected
+    return selected if selected else transforms[:10]
 class ArcAgent:
     def __init__(self):
         """
@@ -839,9 +870,25 @@ class ArcAgent:
                     {"color": color}
                 )
             )
+        # Try single transformations first
+        for t in transforms:
+            works = True
+
+            for arcset in training_sets:
+                inp = arcset.get_input_data().data()
+                out = arcset.get_output_data().data()
+
+                pred = t.apply_transform(inp)
+                if pred is None or not np.array_equal(pred, out):
+                    works = False
+                    break
+
+            if works:
+                return [t.apply_transform(test_input)]
         # Beam search
-        engine = BeamSearchEngine(transforms)
-        solutions = engine.search(training_sets, max_depth=4, beam_width=25)
+        filtered = select_relevant_transforms(training_sets, transforms)
+        engine = BeamSearchEngine(filtered)
+        solutions = engine.search(training_sets, max_depth=5, beam_width=20)
 
         predictions = []
 

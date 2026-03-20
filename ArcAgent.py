@@ -786,6 +786,40 @@ def generate_dsl_programs(training_sets):
 
     return programs
 
+
+def detect_pattern_type(training_sets):
+    shape_same = True
+    color_change = False
+    object_count_same = True
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        if inp.shape != out.shape:
+            shape_same = False
+
+        if not np.array_equal(np.unique(inp), np.unique(out)):
+            color_change = True
+
+        if len(find_objects(inp)) != len(find_objects(out)):
+            object_count_same = False
+
+    # Heuristic classification
+    if shape_same and not color_change:
+        return "spatial_transform"
+
+    if shape_same and color_change:
+        return "color_transform"
+
+    if not shape_same and object_count_same:
+        return "object_extraction"
+
+    if not shape_same and not object_count_same:
+        return "object_restructure"
+
+    return "unknown"
+
 class DifferenceAnalyzer:
     def analyze_shape(input_grid, output_grid):
         return {
@@ -793,6 +827,15 @@ class DifferenceAnalyzer:
             "output_shape": output_grid.shape,
             "shape_changed": input_grid.shape != output_grid.shape
         }
+
+def safe_match_score(pred, out):
+    if pred is None:
+        return -1.0
+
+    if pred.shape != out.shape:
+        return -1.0  # strong penalty for wrong shape
+
+    return np.sum(pred == out) / out.size
 
 class BeamSearchEngine:
     def __init__(self, transforms):
@@ -851,7 +894,7 @@ class BeamSearchEngine:
             score += 50
 
             # Pixel accuracy
-            correct = np.sum(pred == out)
+            correct = safe_match_score(pred, out)
             total = out.size
             score += (correct / total) * 100
             # Object count reward
@@ -897,8 +940,9 @@ class BeamSearchEngine:
             if "keep_color" in " ".join(names):
                 score += 10
             
-            overlap = np.logical_and(pred != 0, out != 0)
-            score += np.sum(overlap) / out.size * 50
+            if pred.shape == out.shape:
+                overlap = np.logical_and(pred != 0, out != 0)
+                score += np.sum(overlap) / out.size * 50
 
             scores.append(score)
 
@@ -960,13 +1004,13 @@ def select_relevant_transforms(training_sets, transforms):
 
             # If transform improves similarity, keep it
             if pred.shape == out.shape:
-                match_after = np.sum(pred == out)
+                match_after = safe_match_score(pred, out)
             else:
                 # reward getting closer in size
                 match_after = -abs(pred.size - out.size)
 
             if inp.shape == out.shape:
-                match_before = np.sum(inp == out)
+                match_before = safe_match_score(inp, out)
             else:
                 match_before = -abs(inp.size - out.size)
 
@@ -983,6 +1027,27 @@ def run_dsl_program(program, grid):
         return program.apply(grid)
     except:
         return None
+
+def generate_dsl_programs(primitives, max_depth=3):
+    programs = [[]]
+
+    for _ in range(max_depth):
+        new_programs = []
+        for p in programs:
+            for prim in primitives:
+                new_programs.append(p + [prim])
+        programs += new_programs
+
+    return programs
+def build_dsl_primitives(transforms):
+    primitives = []
+
+    for t in transforms:
+        primitives.append(
+            lambda g, t=t: t.apply_transform(g)
+        )
+
+    return primitives
 
 class ArcAgent:
     def __init__(self):
@@ -1153,7 +1218,14 @@ class ArcAgent:
                 out = arcset.get_output_data().data()
 
                 pred = t.apply_transform(inp)
-                if pred is None or not np.array_equal(pred, out):
+                if pred is None:
+                    works = False
+                    break
+
+                # allow near-match scoring
+                match = safe_match_score(pred, out)
+
+                if match < 0.95:
                     works = False
                     break
 
@@ -1172,35 +1244,73 @@ class ArcAgent:
                 test_largest = TransformationLibrary.extract_largest_object(test_input)
                 return [TransformationLibrary.crop_nonzero(test_largest)]
 
+        pattern_type = detect_pattern_type(training_sets)
         # ===== DSL PHASE (runs BEFORE beam search) =====
         dsl_programs = generate_dsl_programs(training_sets)
+        # FILTER programs based on detected pattern
+        filtered_programs = []
 
-        for program in dsl_programs:
+        for p in dsl_programs:
+            names = str(p)
+
+            if pattern_type == "spatial_transform":
+                if "Rotate" in names or "Flip" in names:
+                    filtered_programs.append(p)
+
+            elif pattern_type == "color_transform":
+                if "ColorMap" in names or "Fill" in names:
+                    filtered_programs.append(p)
+
+            elif pattern_type == "object_extraction":
+                if "LargestObject" in names or "Crop" in names:
+                    filtered_programs.append(p)
+
+            elif pattern_type == "object_restructure":
+                if "MapObjects" in names or "StackObjects" in names:
+                    filtered_programs.append(p)
+
+            else:
+                filtered_programs.append(p)
+
+        # fallback if empty
+        if not filtered_programs:
+            filtered_programs = dsl_programs
+        # DLS work
+        primitives = build_dsl_primitives(transforms)
+        programs = generate_dsl_programs(primitives, max_depth=3)
+
+        solutions = []
+
+        for program in programs:
             works = True
 
             for arcset in training_sets:
                 inp = arcset.get_input_data().data()
                 out = arcset.get_output_data().data()
 
-                pred = run_dsl_program(program, inp)
+                grid = inp.copy()
 
-                if pred is None or not np.array_equal(pred, out):
+                for op in program:
+                    grid = op(grid)
+                    if grid is None:
+                        works = False
+                        break
+
+                if grid is None or not np.array_equal(grid, out):
                     works = False
                     break
 
             if works:
-                return [run_dsl_program(program, test_input)]
-        # Beam search
-        filtered = select_relevant_transforms(training_sets, transforms)
-        engine = BeamSearchEngine(filtered)
-        solutions = engine.search(training_sets, max_depth=5, beam_width=40)
+                solutions.append(program)
+                break  # stop at first valid solution
 
         predictions = []
 
         for program in solutions[:3]:
             grid = test_input.copy()
-            for t in program:
-                grid = t.apply_transform(grid)
+
+            for op in program:
+                grid = op(grid)
                 if grid is None:
                     break
 

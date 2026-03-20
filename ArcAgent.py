@@ -8,6 +8,9 @@ from typing import Callable, Any
 class Operation:
     def apply(self, grid: np.ndarray) -> np.ndarray:
         raise NotImplementedError()
+    
+
+
 class RotateOp(Operation):
     def __init__(self, k):
         self.k = k
@@ -896,7 +899,7 @@ class BeamSearchEngine:
             # Pixel accuracy
             correct = safe_match_score(pred, out)
             total = out.size
-            score += (correct / total) * 100
+            score += correct * 100
             # Object count reward
             if len(find_objects(pred)) == len(find_objects(out)):
                 score += 30
@@ -1048,6 +1051,68 @@ def build_dsl_primitives(transforms):
         )
 
     return primitives
+
+class Operation:
+    def apply(self, grid: np.ndarray) -> np.ndarray:
+        raise NotImplementedError()
+
+
+class ExtractObjects(Operation):
+    def apply(self, grid):
+        return find_objects(grid)
+
+
+class SelectLargestObject(Operation):
+    def apply(self, objects):
+        if not objects:
+            return None
+        return max(objects, key=len)
+
+
+class ObjectToGrid(Operation):
+    def apply(self, obj_pixels_with_grid):
+        obj, original_grid = obj_pixels_with_grid
+
+        mask = np.zeros_like(original_grid)
+        for r, c in obj:
+            mask[r, c] = original_grid[r, c]
+
+        return mask
+
+
+class Crop(Operation):
+    def apply(self, grid):
+        return TransformationLibrary.crop_nonzero(grid)
+
+
+class Rotate90(Operation):
+    def apply(self, grid):
+        return np.rot90(grid)
+
+
+class ApplyToObject(Operation):
+    def __init__(self, sub_program):
+        self.sub_program = sub_program
+
+    def apply(self, grid):
+        objects = find_objects(grid)
+        result = np.zeros_like(grid)
+
+        for obj in objects:
+            mask = np.zeros_like(grid)
+            for r, c in obj:
+                mask[r, c] = grid[r, c]
+
+            sub = mask
+            for op in self.sub_program:
+                sub = op.apply(sub)
+                if sub is None:
+                    break
+
+            if sub is not None:
+                result = np.maximum(result, sub)
+
+        return result
 
 class ArcAgent:
     def __init__(self):
@@ -1245,44 +1310,16 @@ class ArcAgent:
                 return [TransformationLibrary.crop_nonzero(test_largest)]
 
         pattern_type = detect_pattern_type(training_sets)
-        # ===== DSL PHASE (runs BEFORE beam search) =====
-        dsl_programs = generate_dsl_programs(training_sets)
-        # FILTER programs based on detected pattern
-        filtered_programs = []
+        # ===== NEW DSL SEARCH (THIS IS THE FIX) =====
 
-        for p in dsl_programs:
-            names = str(p)
-
-            if pattern_type == "spatial_transform":
-                if "Rotate" in names or "Flip" in names:
-                    filtered_programs.append(p)
-
-            elif pattern_type == "color_transform":
-                if "ColorMap" in names or "Fill" in names:
-                    filtered_programs.append(p)
-
-            elif pattern_type == "object_extraction":
-                if "LargestObject" in names or "Crop" in names:
-                    filtered_programs.append(p)
-
-            elif pattern_type == "object_restructure":
-                if "MapObjects" in names or "StackObjects" in names:
-                    filtered_programs.append(p)
-
-            else:
-                filtered_programs.append(p)
-
-        # fallback if empty
-        if not filtered_programs:
-            filtered_programs = dsl_programs
-        # DLS work
         primitives = build_dsl_primitives(transforms)
         programs = generate_dsl_programs(primitives, max_depth=3)
 
-        solutions = []
+        scored_programs = []
 
         for program in programs:
-            works = True
+            total_score = 0
+            valid = True
 
             for arcset in training_sets:
                 inp = arcset.get_input_data().data()
@@ -1293,20 +1330,32 @@ class ArcAgent:
                 for op in program:
                     grid = op(grid)
                     if grid is None:
-                        works = False
+                        valid = False
                         break
 
-                if grid is None or not np.array_equal(grid, out):
-                    works = False
+                if not valid:
                     break
 
-            if works:
-                solutions.append(program)
-                break  # stop at first valid solution
+                # KEY FIX: use SAFE scoring instead of exact match
+                score = safe_match_score(grid, out)
+
+                # punish wrong shapes heavily
+                if grid.shape != out.shape:
+                    score -= 1.0
+
+                total_score += score
+
+            if valid:
+                scored_programs.append((total_score, program))
+
+        # sort best programs
+        scored_programs.sort(reverse=True, key=lambda x: x[0])
+
+        # ===== GENERATE PREDICTIONS =====
 
         predictions = []
 
-        for program in solutions[:3]:
+        for score, program in scored_programs[:3]:
             grid = test_input.copy()
 
             for op in program:
@@ -1317,7 +1366,7 @@ class ArcAgent:
             if grid is not None:
                 predictions.append(grid)
 
-        # Fallback
+        # fallback
         if not predictions:
             predictions.append(np.zeros_like(test_input))
 

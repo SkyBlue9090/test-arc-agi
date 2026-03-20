@@ -9,8 +9,6 @@ class Operation:
     def apply(self, grid: np.ndarray) -> np.ndarray:
         raise NotImplementedError()
     
-
-
 class RotateOp(Operation):
     def __init__(self, k):
         self.k = k
@@ -120,6 +118,96 @@ class SelectSmallestObjectOp(Operation):
 class StackObjectsOp(Operation):
     def apply(self, grid):
         return TransformationLibrary.stack_objects_vertically(grid)
+
+class FillRowIfSameEndsOp(Operation):
+    def apply(self, grid):
+        result = grid.copy()
+        rows, cols = grid.shape
+
+        for r in range(rows):
+            left = None
+            right = None
+
+            # find leftmost nonzero
+            for c in range(cols):
+                if grid[r, c] != 0:
+                    left = grid[r, c]
+                    break
+
+            # find rightmost nonzero
+            for c in reversed(range(cols)):
+                if grid[r, c] != 0:
+                    right = grid[r, c]
+                    break
+
+            if left is not None and left == right:
+                result[r, :] = left
+
+        return result
+
+
+class DrawLineFromPixelOp(Operation):
+    def __init__(self, direction):  # "horizontal" or "vertical"
+        self.direction = direction
+
+    def apply(self, grid):
+        result = grid.copy()
+        found = find_unique_color_pixel(grid)
+        if not found:
+            return None
+
+        color, (r, c) = found
+
+        if self.direction == "horizontal":
+            result[r, :] = color
+        else:
+            result[:, c] = color
+
+        return result
+    
+
+class CompareHalvesCustomOp(Operation):
+    def apply(self, grid):
+        rows, cols = grid.shape
+
+        # find divider
+        divider = None
+        for r in range(rows):
+            if np.all(grid[r] == 4):
+                divider = r
+                break
+
+        if divider is None:
+            return None
+
+        top = grid[:divider]
+        bottom = grid[divider+1:]
+
+        if top.shape != bottom.shape:
+            return None
+
+        result = np.zeros_like(top)
+
+        for r in range(top.shape[0]):
+            for c in range(cols):
+                a = top[r, c]
+                b = bottom[r, c]
+
+                # learned rule (example heuristic)
+                if a != 0 and b == 0:
+                    result[r, c] = 3
+                elif a == 0 and b != 0:
+                    result[r, c] = 3
+
+        return result
+
+def find_unique_color_pixel(grid):
+    values, counts = np.unique(grid, return_counts=True)
+    for v, c in zip(values, counts):
+        if v != 0 and c == 1:
+            coords = np.argwhere(grid == v)
+            return (v, coords[0])
+    return None
 
 
 class Transformation:

@@ -194,6 +194,39 @@ class CompareHalvesCustomOp(Operation):
 
         return result
 
+class RowWiseOp(Operation):
+    def __init__(self, func):
+        self.func = func
+
+    def apply(self, grid):
+        rows, cols = grid.shape
+        result = grid.copy()
+
+        for r in range(rows):
+            result[r] = self.func(grid[r])
+
+        return result
+
+class ExpandRarestColorOp(Operation):
+    def apply(self, grid):
+        color = find_rarest_color(grid)
+        if color is None:
+            return None
+
+        result = grid.copy()
+        result[grid == color] = color  # trivial now, expand later
+
+        return result
+
+def find_rarest_color(grid):
+    values, counts = np.unique(grid, return_counts=True)
+    pairs = [(v, c) for v, c in zip(values, counts) if v != 0]
+
+    if not pairs:
+        return None
+
+    return min(pairs, key=lambda x: x[1])[0]
+
 def find_unique_color_pixel(grid):
     values, counts = np.unique(grid, return_counts=True)
     for v, c in zip(values, counts):
@@ -915,6 +948,51 @@ def generate_object_programs(training_sets):
 
     return programs
 
+def learn_pairwise_mapping(training_sets):
+    mapping = {}
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        # Skip incompatible examples
+        if inp.shape != out.shape:
+            continue
+
+        rows, cols = inp.shape
+
+        for r in range(rows):
+            for c in range(cols):
+                key = inp[r, c]
+
+                if key in mapping:
+                    if mapping[key] != out[r, c]:
+                        return None
+                else:
+                    mapping[key] = out[r, c]
+
+    return mapping if mapping else None
+
+def apply_learned_mapping(grid, mapping):
+    result = grid.copy()
+
+    for k, v in mapping.items():
+        result[grid == k] = v
+
+    return result
+
+def fill_between(row):
+    nonzeros = [i for i, v in enumerate(row) if v != 0]
+
+    if len(nonzeros) >= 2:
+        left, right = nonzeros[0], nonzeros[-1]
+        if row[left] == row[right]:
+            new_row = row.copy()
+            new_row[left:right+1] = row[left]
+            return new_row
+
+    return row
+
 class ArcAgent:
     def __init__(self):
         """
@@ -1054,6 +1132,12 @@ class ArcAgent:
             )
         )
 
+        transforms.append(
+            Transformation(
+                "row_fill_between",
+                lambda g: RowWiseOp(fill_between).apply(g)
+            )
+        )
 
         for dr in [-1, 0, 1]:
             for dc in [-1, 0, 1]:
@@ -1072,6 +1156,11 @@ class ArcAgent:
 
         # Color mapping detection
         mapping = detect_color_mapping(training_sets)
+        learned_mapping = learn_pairwise_mapping(training_sets)
+
+        if learned_mapping:
+            pred = apply_learned_mapping(test_input, learned_mapping)
+            return [pred]
         if mapping:
             transforms.append(
                 Transformation(
@@ -1121,7 +1210,7 @@ class ArcAgent:
                 # allow near-match scoring
                 match = safe_match_score(pred, out)
 
-                if match < 0.8:
+                if match < 0.7:
                     works = False
                     break
 

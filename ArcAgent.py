@@ -5,6 +5,67 @@ from ArcData import ArcData
 from ArcSet import ArcSet
 from typing import Callable, Any
 
+class Operation:
+    def apply(self, grid: np.ndarray) -> np.ndarray:
+        raise NotImplementedError()
+class RotateOp(Operation):
+    def __init__(self, k):
+        self.k = k
+
+    def apply(self, grid):
+        return np.rot90(grid, self.k)
+
+
+class FlipOp(Operation):
+    def __init__(self, axis):
+        self.axis = axis  # "h" or "v"
+
+    def apply(self, grid):
+        return np.fliplr(grid) if self.axis == "h" else np.flipud(grid)
+
+
+class ColorMapOp(Operation):
+    def __init__(self, mapping):
+        self.mapping = mapping
+
+    def apply(self, grid):
+        result = grid.copy()
+        for k, v in self.mapping.items():
+            result[grid == k] = v
+        return result
+
+
+class CropOp(Operation):
+    def apply(self, grid):
+        return TransformationLibrary.crop_nonzero(grid)
+
+
+class LargestObjectOp(Operation):
+    def apply(self, grid):
+        return TransformationLibrary.extract_largest_object(grid)
+
+
+class FillOp(Operation):
+    def __init__(self, color):
+        self.color = color
+
+    def apply(self, grid):
+        return np.full_like(grid, self.color)
+
+
+class ComposeOp(Operation):
+    def __init__(self, ops):
+        self.ops = ops
+
+    def apply(self, grid):
+        for op in self.ops:
+            grid = op.apply(grid)
+            if grid is None:
+                return None
+        return grid
+
+
+
 class Transformation:
     """
     Represents a single atomic transformation that can be applied to a grid
@@ -600,6 +661,45 @@ def find_objects(grid):
 
     return objects
 
+def generate_dsl_programs(training_sets):
+    programs = []
+
+    # 1. Rotation
+    k = detect_pure_rotation(training_sets)
+    if k is not None:
+        programs.append(ComposeOp([RotateOp(k)]))
+
+    # 2. Color mapping
+    mapping = detect_color_mapping(training_sets)
+    if mapping:
+        programs.append(ComposeOp([ColorMapOp(mapping)]))
+
+    # 3. Uniform fill
+    color = detect_single_color_replacement(training_sets)
+    if color is not None:
+        programs.append(ComposeOp([FillOp(color)]))
+
+    # 4. Largest object extraction
+    programs.append(ComposeOp([LargestObjectOp()]))
+
+    # 5. Crop
+    programs.append(ComposeOp([CropOp()]))
+
+    # 6. Combined patterns (VERY important)
+    if mapping:
+        programs.append(ComposeOp([
+            LargestObjectOp(),
+            CropOp(),
+            ColorMapOp(mapping)
+        ]))
+
+    programs.append(ComposeOp([
+        LargestObjectOp(),
+        CropOp()
+    ]))
+
+    return programs
+
 class DifferenceAnalyzer:
     def analyze_shape(input_grid, output_grid):
         return {
@@ -792,6 +892,12 @@ def select_relevant_transforms(training_sets, transforms):
 
     # fallback if nothing selected
     return selected if selected else transforms[:10]
+def run_dsl_program(program, grid):
+    try:
+        return program.apply(grid)
+    except:
+        return None
+
 class ArcAgent:
     def __init__(self):
         """
@@ -899,7 +1005,7 @@ class ArcAgent:
                 TransformationLibrary.recolor_object_interior
             )
         )
-        Transformation("stack_objects", TransformationLibrary.stack_objects_vertically)
+        transforms.append(Transformation("stack_objects", TransformationLibrary.stack_objects_vertically))
          
 
         for dr in [-1, 0, 1]:
@@ -967,6 +1073,27 @@ class ArcAgent:
 
             if works:
                 return [t.apply_transform(test_input)]
+            
+
+
+        # ===== DSL PHASE (runs BEFORE beam search) =====
+        dsl_programs = generate_dsl_programs(training_sets)
+
+        for program in dsl_programs:
+            works = True
+
+            for arcset in training_sets:
+                inp = arcset.get_input_data().data()
+                out = arcset.get_output_data().data()
+
+                pred = run_dsl_program(program, inp)
+
+                if pred is None or not np.array_equal(pred, out):
+                    works = False
+                    break
+
+            if works:
+                return [run_dsl_program(program, test_input)]
         # Beam search
         filtered = select_relevant_transforms(training_sets, transforms)
         engine = BeamSearchEngine(filtered)

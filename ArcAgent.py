@@ -64,6 +64,59 @@ class ComposeOp(Operation):
                 return None
         return grid
 
+class MapObjectsOp(Operation):
+    """
+    Applies an operation to EACH object separately, then recombines them
+    """
+    def __init__(self, inner_op):
+        self.inner_op = inner_op
+
+    def apply(self, grid):
+        objects = find_objects(grid)
+        if not objects:
+            return grid
+
+        result = np.zeros_like(grid)
+
+        for obj in objects:
+            mask = np.zeros_like(grid)
+            for r, c in obj:
+                mask[r, c] = grid[r, c]
+
+            transformed = self.inner_op.apply(mask)
+            if transformed is None:
+                return None
+
+            # find bounding box of original object
+            rows = [r for r, _ in obj]
+            cols = [c for _, c in obj]
+            rmin, cmin = min(rows), min(cols)
+
+            # place transformed object at original position
+            for r in range(transformed.shape[0]):
+                for c in range(transformed.shape[1]):
+                    if transformed[r, c] != 0:
+                        rr = rmin + r
+                        cc = cmin + c
+                        if 0 <= rr < result.shape[0] and 0 <= cc < result.shape[1]:
+                            result[rr, cc] = transformed[r, c]
+
+        return result
+
+
+class SelectLargestObjectOp(Operation):
+    def apply(self, grid):
+        return TransformationLibrary.extract_largest_object(grid)
+
+
+class SelectSmallestObjectOp(Operation):
+    def apply(self, grid):
+        return TransformationLibrary.extract_smallest_object(grid)
+
+
+class StackObjectsOp(Operation):
+    def apply(self, grid):
+        return TransformationLibrary.stack_objects_vertically(grid)
 
 
 class Transformation:
@@ -664,39 +717,72 @@ def find_objects(grid):
 def generate_dsl_programs(training_sets):
     programs = []
 
-    # 1. Rotation
     k = detect_pure_rotation(training_sets)
+    mapping = detect_color_mapping(training_sets)
+    fill_color = detect_single_color_replacement(training_sets)
+
+    # ===== SIMPLE GLOBAL PROGRAMS =====
     if k is not None:
         programs.append(ComposeOp([RotateOp(k)]))
 
-    # 2. Color mapping
-    mapping = detect_color_mapping(training_sets)
     if mapping:
         programs.append(ComposeOp([ColorMapOp(mapping)]))
 
-    # 3. Uniform fill
-    color = detect_single_color_replacement(training_sets)
-    if color is not None:
-        programs.append(ComposeOp([FillOp(color)]))
+    if fill_color is not None:
+        programs.append(ComposeOp([FillOp(fill_color)]))
 
-    # 4. Largest object extraction
+    programs.append(ComposeOp([CropOp()]))
     programs.append(ComposeOp([LargestObjectOp()]))
 
-    # 5. Crop
-    programs.append(ComposeOp([CropOp()]))
+    # ===== OBJECT-LEVEL PROGRAMS (NEW CORE POWER) =====
 
-    # 6. Combined patterns (VERY important)
+    # Apply rotation per object
+    for rot in [1, 2, 3]:
+        programs.append(
+            ComposeOp([
+                MapObjectsOp(RotateOp(rot))
+            ])
+        )
+
+    # Apply color mapping per object
     if mapping:
-        programs.append(ComposeOp([
-            LargestObjectOp(),
-            CropOp(),
-            ColorMapOp(mapping)
-        ]))
+        programs.append(
+            ComposeOp([
+                MapObjectsOp(ColorMapOp(mapping))
+            ])
+        )
 
-    programs.append(ComposeOp([
-        LargestObjectOp(),
-        CropOp()
-    ]))
+    # Extract largest object THEN transform
+    programs.append(
+        ComposeOp([
+            SelectLargestObjectOp(),
+            CropOp()
+        ])
+    )
+
+    # Stack objects vertically
+    programs.append(
+        ComposeOp([
+            StackObjectsOp()
+        ])
+    )
+
+    # Strong combo patterns (VERY important)
+    if mapping:
+        programs.append(
+            ComposeOp([
+                SelectLargestObjectOp(),
+                CropOp(),
+                ColorMapOp(mapping)
+            ])
+        )
+
+    programs.append(
+        ComposeOp([
+            SelectLargestObjectOp(),
+            CropOp()
+        ])
+    )
 
     return programs
 
@@ -1074,7 +1160,17 @@ class ArcAgent:
             if works:
                 return [t.apply_transform(test_input)]
             
+        # Try "largest object directly" shortcut
+        for arcset in training_sets:
+            inp = arcset.get_input_data().data()
+            out = arcset.get_output_data().data()
 
+            largest = TransformationLibrary.extract_largest_object(inp)
+            largest = TransformationLibrary.crop_nonzero(largest)
+
+            if np.array_equal(largest, out):
+                test_largest = TransformationLibrary.extract_largest_object(test_input)
+                return [TransformationLibrary.crop_nonzero(test_largest)]
 
         # ===== DSL PHASE (runs BEFORE beam search) =====
         dsl_programs = generate_dsl_programs(training_sets)

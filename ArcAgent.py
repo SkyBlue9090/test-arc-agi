@@ -717,78 +717,6 @@ def find_objects(grid):
 
     return objects
 
-def generate_dsl_programs(training_sets):
-    programs = []
-
-    k = detect_pure_rotation(training_sets)
-    mapping = detect_color_mapping(training_sets)
-    fill_color = detect_single_color_replacement(training_sets)
-
-    # ===== SIMPLE GLOBAL PROGRAMS =====
-    if k is not None:
-        programs.append(ComposeOp([RotateOp(k)]))
-
-    if mapping:
-        programs.append(ComposeOp([ColorMapOp(mapping)]))
-
-    if fill_color is not None:
-        programs.append(ComposeOp([FillOp(fill_color)]))
-
-    programs.append(ComposeOp([CropOp()]))
-    programs.append(ComposeOp([LargestObjectOp()]))
-
-    # ===== OBJECT-LEVEL PROGRAMS (NEW CORE POWER) =====
-
-    # Apply rotation per object
-    for rot in [1, 2, 3]:
-        programs.append(
-            ComposeOp([
-                MapObjectsOp(RotateOp(rot))
-            ])
-        )
-
-    # Apply color mapping per object
-    if mapping:
-        programs.append(
-            ComposeOp([
-                MapObjectsOp(ColorMapOp(mapping))
-            ])
-        )
-
-    # Extract largest object THEN transform
-    programs.append(
-        ComposeOp([
-            SelectLargestObjectOp(),
-            CropOp()
-        ])
-    )
-
-    # Stack objects vertically
-    programs.append(
-        ComposeOp([
-            StackObjectsOp()
-        ])
-    )
-
-    # Strong combo patterns (VERY important)
-    if mapping:
-        programs.append(
-            ComposeOp([
-                SelectLargestObjectOp(),
-                CropOp(),
-                ColorMapOp(mapping)
-            ])
-        )
-
-    programs.append(
-        ComposeOp([
-            SelectLargestObjectOp(),
-            CropOp()
-        ])
-    )
-
-    return programs
-
 
 def detect_pattern_type(training_sets):
     shape_same = True
@@ -823,14 +751,6 @@ def detect_pattern_type(training_sets):
 
     return "unknown"
 
-class DifferenceAnalyzer:
-    def analyze_shape(input_grid, output_grid):
-        return {
-            "input_shape": input_grid.shape,
-            "output_shape": output_grid.shape,
-            "shape_changed": input_grid.shape != output_grid.shape
-        }
-
 def safe_match_score(pred, out):
     if pred is None:
         return -1.0
@@ -840,140 +760,8 @@ def safe_match_score(pred, out):
 
     return np.sum(pred == out) / out.size
 
-class BeamSearchEngine:
-    def __init__(self, transforms):
-        self.transforms = transforms
-
-    def search(self, training_sets, max_depth=4, beam_width=30):
-        beam = [[]]
-
-        for depth in range(max_depth):
-            candidates = []
-
-            for program in beam:
-                for transform in self.transforms:
-                    new_program = program + [transform]
-                    candidates.append(new_program)
-
-            if not candidates:
-                break
-
-            scored = [
-                (self.score(p, training_sets), p)
-                for p in candidates
-            ]
-
-            # First check if any candidate perfectly solves training
-            for _, program in scored:
-                if Verifier.verifies(program, training_sets):
-                    return [program]
-
-            # Otherwise prune to beam width
-            scored.sort(reverse=True, key=lambda x: x[0])
-            beam = [p for _, p in scored[:beam_width]]
-
-        return []
     
-    def score(self, program, training_sets):
-        scores = []
 
-        for arcset in training_sets:
-            inp = arcset.get_input_data().data()
-            out = arcset.get_output_data().data()
-
-            pred = apply_program(program, inp)
-
-            if pred is None:
-                return -1000
-
-            # Shape penalty
-            if pred.shape != out.shape:
-                scores.append(-100)
-                continue
-
-            score = 0
-
-            # Shape match bonus
-            score += 50
-
-            # Pixel accuracy
-            correct = safe_match_score(pred, out)
-            total = out.size
-            score += correct * 100
-            # Object count reward
-            if len(find_objects(pred)) == len(find_objects(out)):
-                score += 30
-
-            # Bounding box size reward
-            pred_crop = TransformationLibrary.crop_nonzero(pred)
-            out_crop = TransformationLibrary.crop_nonzero(out)
-
-            if pred_crop.shape == out_crop.shape:
-                score += 20
-            # Color distribution similarity
-            pred_colors, pred_counts = np.unique(pred, return_counts=True)
-            out_colors, out_counts = np.unique(out, return_counts=True)
-
-            if len(pred_colors) == len(out_colors):
-                score += 10
-
-            if set(np.unique(pred)) == set(np.unique(out)):
-                score += 20
-
-            # Reward matching dominant color
-            if pred_counts.argmax() == out_counts.argmax():
-                score += 10
-            # Strong penalty if too empty
-            if np.count_nonzero(pred) < np.count_nonzero(out) * 0.5:
-                score -= 50
-
-            # Strong penalty if too filled
-            if np.count_nonzero(pred) > np.count_nonzero(out) * 2:
-                score -= 50
-
-            names = [t.name for t in program]
-
-            # Reward common useful combos
-            if "crop" in names and "largest_obj" in names:
-                score += 20
-
-            if "remove_bg" in names and "crop" in names:
-                score += 20
-
-            if "keep_color" in " ".join(names):
-                score += 10
-            
-            if pred.shape == out.shape:
-                overlap = np.logical_and(pred != 0, out != 0)
-                score += np.sum(overlap) / out.size * 50
-
-            scores.append(score)
-
-        # Key change: use MIN score instead of sum
-        return min(scores)
-class Verifier:
-    @staticmethod
-    def verifies(program, training_sets):
-        for arcset in training_sets:
-            inp = arcset.get_input_data().data()
-            out = arcset.get_output_data().data()
-
-            pred = apply_program(program, inp)
-
-            if pred is None:
-                return False
-
-            if not np.array_equal(pred, out):
-                return False
-
-        return True
-    
-def apply_program(program, grid):
-        for t in program:
-            grid = t.apply_transform(grid)
-            if grid is None:
-                return None
-        return grid
 def detect_single_color_replacement(training_sets):
     color = None
 
@@ -991,128 +779,44 @@ def detect_single_color_replacement(training_sets):
             return None
 
     return color
-def select_relevant_transforms(training_sets, transforms):
-    selected = []
 
-    for t in transforms:
-        useful = False
+def generate_object_programs(training_sets):
+    programs = []
 
-        for arcset in training_sets:
-            inp = arcset.get_input_data().data()
-            out = arcset.get_output_data().data()
+    mapping = detect_color_mapping(training_sets)
 
-            pred = t.apply_transform(inp)
-            if pred is None:
-                continue
+    # ===== TEMPLATE 1: largest object → crop =====
+    programs.append([
+        SelectLargestObjectOp(),
+        CropOp()
+    ])
 
-            # If transform improves similarity, keep it
-            if pred.shape == out.shape:
-                match_after = safe_match_score(pred, out)
-            else:
-                # reward getting closer in size
-                match_after = -abs(pred.size - out.size)
+    # ===== TEMPLATE 2: largest object → crop → recolor =====
+    if mapping:
+        programs.append([
+            SelectLargestObjectOp(),
+            CropOp(),
+            ColorMapOp(mapping)
+        ])
 
-            if inp.shape == out.shape:
-                match_before = safe_match_score(inp, out)
-            else:
-                match_before = -abs(inp.size - out.size)
+    # ===== TEMPLATE 3: apply rotation to each object =====
+    for k in [1, 2, 3]:
+        programs.append([
+            MapObjectsOp(RotateOp(k))
+        ])
 
-            if match_after > match_before:
-                useful = True
-                break
-        if useful:
-            selected.append(t)
+    # ===== TEMPLATE 4: extract smallest object =====
+    programs.append([
+        SelectSmallestObjectOp(),
+        CropOp()
+    ])
 
-    # fallback if nothing selected
-    return selected if selected else transforms[:10]
-def run_dsl_program(program, grid):
-    try:
-        return program.apply(grid)
-    except:
-        return None
-
-def generate_dsl_programs(primitives, max_depth=3):
-    programs = [[]]
-
-    for _ in range(max_depth):
-        new_programs = []
-        for p in programs:
-            for prim in primitives:
-                new_programs.append(p + [prim])
-        programs += new_programs
+    # ===== TEMPLATE 5: stack objects =====
+    programs.append([
+        StackObjectsOp()
+    ])
 
     return programs
-def build_dsl_primitives(transforms):
-    primitives = []
-
-    for t in transforms:
-        primitives.append(
-            lambda g, t=t: t.apply_transform(g)
-        )
-
-    return primitives
-
-class Operation:
-    def apply(self, grid: np.ndarray) -> np.ndarray:
-        raise NotImplementedError()
-
-
-class ExtractObjects(Operation):
-    def apply(self, grid):
-        return find_objects(grid)
-
-
-class SelectLargestObject(Operation):
-    def apply(self, objects):
-        if not objects:
-            return None
-        return max(objects, key=len)
-
-
-class ObjectToGrid(Operation):
-    def apply(self, obj_pixels_with_grid):
-        obj, original_grid = obj_pixels_with_grid
-
-        mask = np.zeros_like(original_grid)
-        for r, c in obj:
-            mask[r, c] = original_grid[r, c]
-
-        return mask
-
-
-class Crop(Operation):
-    def apply(self, grid):
-        return TransformationLibrary.crop_nonzero(grid)
-
-
-class Rotate90(Operation):
-    def apply(self, grid):
-        return np.rot90(grid)
-
-
-class ApplyToObject(Operation):
-    def __init__(self, sub_program):
-        self.sub_program = sub_program
-
-    def apply(self, grid):
-        objects = find_objects(grid)
-        result = np.zeros_like(grid)
-
-        for obj in objects:
-            mask = np.zeros_like(grid)
-            for r, c in obj:
-                mask[r, c] = grid[r, c]
-
-            sub = mask
-            for op in self.sub_program:
-                sub = op.apply(sub)
-                if sub is None:
-                    break
-
-            if sub is not None:
-                result = np.maximum(result, sub)
-
-        return result
 
 class ArcAgent:
     def __init__(self):
@@ -1311,9 +1015,8 @@ class ArcAgent:
 
         pattern_type = detect_pattern_type(training_sets)
         # ===== NEW DSL SEARCH (THIS IS THE FIX) =====
-
-        primitives = build_dsl_primitives(transforms)
-        programs = generate_dsl_programs(primitives, max_depth=3)
+        # ===== OBJECT-CENTRIC SEARCH =====
+        programs = generate_object_programs(training_sets)
 
         scored_programs = []
 
@@ -1328,7 +1031,7 @@ class ArcAgent:
                 grid = inp.copy()
 
                 for op in program:
-                    grid = op(grid)
+                    grid = op.apply(grid)
                     if grid is None:
                         valid = False
                         break
@@ -1336,10 +1039,8 @@ class ArcAgent:
                 if not valid:
                     break
 
-                # KEY FIX: use SAFE scoring instead of exact match
                 score = safe_match_score(grid, out)
 
-                # punish wrong shapes heavily
                 if grid.shape != out.shape:
                     score -= 1.0
 
@@ -1348,10 +1049,10 @@ class ArcAgent:
             if valid:
                 scored_programs.append((total_score, program))
 
-        # sort best programs
+        # sort best
         scored_programs.sort(reverse=True, key=lambda x: x[0])
 
-        # ===== GENERATE PREDICTIONS =====
+        # ===== PREDICTIONS =====
 
         predictions = []
 
@@ -1359,7 +1060,7 @@ class ArcAgent:
             grid = test_input.copy()
 
             for op in program:
-                grid = op(grid)
+                grid = op.apply(grid)
                 if grid is None:
                     break
 

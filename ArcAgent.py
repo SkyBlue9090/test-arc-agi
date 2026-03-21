@@ -5,6 +5,69 @@ from ArcData import ArcData
 from ArcSet import ArcSet
 from typing import Callable, Any
 
+
+def get_connected_components(grid):
+    visited = set()
+    components = []
+    rows, cols = grid.shape
+
+    def dfs(r, c, color):
+        stack = [(r, c)]
+        comp = []
+
+        while stack:
+            x, y = stack.pop()
+            if (x, y) in visited:
+                continue
+            if not (0 <= x < rows and 0 <= y < cols):
+                continue
+            if grid[x, y] != color:
+                continue
+
+            visited.add((x, y))
+            comp.append((x, y))
+
+            for dx, dy in [(-1,0),(1,0),(0,-1),(0,1)]:
+                stack.append((x+dx, y+dy))
+
+        return comp
+
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r, c] != 0 and (r, c) not in visited:
+                components.append(dfs(r, c, grid[r, c]))
+
+    return components
+
+
+def find_unique_color(grid):
+    values, counts = np.unique(grid, return_counts=True)
+    pairs = list(zip(values, counts))
+    pairs.sort(key=lambda x: x[1])
+    return pairs[0][0]
+
+
+def project_horizontal(grid, row, color):
+    new_grid = grid.copy()
+    new_grid[row, :] = color
+    return new_grid
+
+
+def project_vertical(grid, col, color):
+    new_grid = grid.copy()
+    new_grid[:, col] = color
+    return new_grid
+
+
+def remove_full_row(grid, color):
+    return np.array([row for row in grid if not np.all(row == color)])
+
+
+def crop_to_content(grid):
+    rows = np.any(grid != 0, axis=1)
+    cols = np.any(grid != 0, axis=0)
+    return grid[rows][:, cols]
+
 class Operation:
     def apply(self, grid: np.ndarray) -> np.ndarray:
         raise NotImplementedError()
@@ -65,6 +128,42 @@ class ComposeOp(Operation):
                 return None
         return grid
 
+
+def find_objects(grid):
+    visited = np.zeros_like(grid, dtype=bool)
+    objects = []
+
+    rows, cols = grid.shape
+
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r, c] != 0 and not visited[r, c]:
+                stack = [(r, c)]
+                obj_pixels = []
+
+                while stack:
+                    rr, cc = stack.pop()
+                    if (
+                        0 <= rr < rows and
+                        0 <= cc < cols and
+                        not visited[rr, cc] and
+                        grid[rr, cc] != 0
+                    ):
+                        visited[rr, cc] = True
+                        obj_pixels.append((rr, cc))
+
+                        stack.extend([
+                            (rr+1, cc),
+                            (rr-1, cc),
+                            (rr, cc+1),
+                            (rr, cc-1)
+                        ])
+
+                objects.append(obj_pixels)
+
+    return objects
+
+
 class MapObjectsOp(Operation):
     """
     Applies an operation to EACH object separately, then recombines them
@@ -87,6 +186,8 @@ class MapObjectsOp(Operation):
             transformed = self.inner_op.apply(mask)
             if transformed is None:
                 return None
+
+            transformed = TransformationLibrary.crop_nonzero(transformed)
 
             # find bounding box of original object
             rows = [r for r, _ in obj]
@@ -234,6 +335,34 @@ def find_unique_color_pixel(grid):
             coords = np.argwhere(grid == v)
             return (v, coords[0])
     return None
+
+def is_row_fill_problem(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        if inp.shape != out.shape:
+            return False
+
+        rows, cols = inp.shape
+
+        for r in range(rows):
+            nonzeros = [c for c in range(cols) if inp[r, c] != 0]
+
+            if len(nonzeros) < 2:
+                continue
+
+            left = inp[r, nonzeros[0]]
+            right = inp[r, nonzeros[-1]]
+
+            if left == right:
+                # entire row should be filled
+                if not np.all(out[r] == left):
+                    return False
+
+    return True
+
+
 
 
 class Transformation:
@@ -797,39 +926,7 @@ def detect_uniform_output(training_sets):
 
     return None
 
-def find_objects(grid):
-    visited = np.zeros_like(grid, dtype=bool)
-    objects = []
 
-    rows, cols = grid.shape
-
-    for r in range(rows):
-        for c in range(cols):
-            if grid[r, c] != 0 and not visited[r, c]:
-                stack = [(r, c)]
-                obj_pixels = []
-
-                while stack:
-                    rr, cc = stack.pop()
-                    if (
-                        0 <= rr < rows and
-                        0 <= cc < cols and
-                        not visited[rr, cc] and
-                        grid[rr, cc] != 0
-                    ):
-                        visited[rr, cc] = True
-                        obj_pixels.append((rr, cc))
-
-                        stack.extend([
-                            (rr+1, cc),
-                            (rr-1, cc),
-                            (rr, cc+1),
-                            (rr, cc-1)
-                        ])
-
-                objects.append(obj_pixels)
-
-    return objects
 
 
 def detect_pattern_type(training_sets):
@@ -926,6 +1023,7 @@ def generate_object_programs(training_sets):
         StackObjectsOp()
     ])
 
+    
     # ===== NEW PROGRAMS (THIS IS THE REAL FIX) =====
 
     # Problem 22eb0ac0
@@ -946,6 +1044,14 @@ def generate_object_programs(training_sets):
         CompareHalvesCustomOp()
     ])
 
+    # ===== AUTO-GENERATED COMPOSITIONS (DEPTH 2) =====
+    new_programs = []
+
+    for op1 in programs:
+        for op2 in programs:
+            new_programs.append(op1 + op2)
+
+    programs.extend(new_programs)
     return programs
 
 def learn_pairwise_mapping(training_sets):
@@ -1027,6 +1133,13 @@ class ArcAgent:
         training_sets = arc_problem.training_set()
         test_input = arc_problem.test_set().get_input_data().data()
 
+        predictions = []
+
+        test_input = arc_problem.test_set().get_input_data().data()
+        grid = test_input.copy()
+
+        if is_row_fill_problem(training_sets):
+            predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)
         transforms = [
             Transformation("identity", lambda g: g.copy()),
@@ -1139,6 +1252,10 @@ class ArcAgent:
             )
         )
 
+        transforms.append(
+            Transformation("fill_holes", TransformationLibrary.fill_holes)
+        )
+
         for dr in [-1, 0, 1]:
             for dc in [-1, 0, 1]:
                 if dr != 0 or dc != 0:
@@ -1159,8 +1276,12 @@ class ArcAgent:
         learned_mapping = learn_pairwise_mapping(training_sets)
 
         if learned_mapping:
-            pred = apply_learned_mapping(test_input, learned_mapping)
-            return [pred]
+            transforms.append(
+                Transformation(
+                    "learned_mapping",
+                    lambda g: apply_learned_mapping(g, learned_mapping)
+                )
+            )
         if mapping:
             transforms.append(
                 Transformation(
@@ -1195,6 +1316,7 @@ class ArcAgent:
                 )
             )
         # Try single transformations first
+        candidate_predictions = []
         for t in transforms:
             works = True
 
@@ -1210,13 +1332,17 @@ class ArcAgent:
                 # allow near-match scoring
                 match = safe_match_score(pred, out)
 
-                if match < 0.7:
+                if not np.array_equal(pred, out):
                     works = False
                     break
 
             if works:
-                return [t.apply_transform(test_input)]
-            
+                result = t.apply_transform(test_input)
+                if result is not None:
+                    candidate_predictions.append(result)
+        if candidate_predictions:
+            return candidate_predictions[:3]   
+
         # Try "largest object directly" shortcut
         for arcset in training_sets:
             inp = arcset.get_input_data().data()
@@ -1241,10 +1367,8 @@ class ArcAgent:
             valid = True
 
             for arcset in training_sets:
-                inp = arcset.get_input_data().data()
+                grid = arcset.get_input_data().data().copy()
                 out = arcset.get_output_data().data()
-
-                grid = inp.copy()
 
                 for op in program:
                     grid = op.apply(grid)
@@ -1255,11 +1379,11 @@ class ArcAgent:
                 if not valid:
                     break
 
+                if grid is None or grid.shape != out.shape:
+                    valid = False
+                    break
+
                 score = safe_match_score(grid, out)
-
-                if grid.shape != out.shape:
-                    score -= 1.0
-
                 total_score += score
 
             if valid:
@@ -1269,8 +1393,7 @@ class ArcAgent:
         scored_programs.sort(reverse=True, key=lambda x: x[0])
 
         # ===== PREDICTIONS =====
-
-        predictions = []
+        predictions.extend(candidate_predictions[:3])
 
         for score, program in scored_programs[:3]:
             grid = test_input.copy()
@@ -1283,7 +1406,7 @@ class ArcAgent:
             if grid is not None:
                 predictions.append(grid)
 
-        # fallback
+        # fallback ONLY if empty
         if not predictions:
             predictions.append(np.zeros_like(test_input))
 

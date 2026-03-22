@@ -260,6 +260,86 @@ class DrawLineFromPixelOp(Operation):
         return result
     
 
+class ExtendFromUniquePixelOp(Operation):
+    def apply(self, grid):
+        h, w = grid.shape
+
+        counts = {}
+        for r in range(h):
+            for c in range(w):
+                val = grid[r, c]
+                if val != 0:
+                    counts[val] = counts.get(val, 0) + 1
+
+        rare_colors = [c for c in counts if counts[c] == 1]
+        if not rare_colors:
+            return grid
+
+        color = rare_colors[0]
+
+        for r in range(h):
+            for c in range(w):
+                if grid[r, c] == color:
+                    rr, cc = r, c
+
+        new_grid = grid.copy()
+
+        if cc > 0 and cc < w - 1:
+            if grid[rr, cc-1] != 0 or grid[rr, cc+1] != 0:
+                new_grid[rr, :] = color
+                return new_grid
+
+        new_grid[:, cc] = color
+        return new_grid
+
+class ExtractMainColorShapeOp(Operation):
+    def apply(self, grid):
+        h, w = grid.shape
+
+        counts = {}
+        for r in range(h):
+            for c in range(w):
+                val = grid[r, c]
+                if val != 0:
+                    counts[val] = counts.get(val, 0) + 1
+
+        if not counts:
+            return grid
+
+        main_color = max(counts, key=counts.get)
+
+        coords = [(r, c) for r in range(h) for c in range(w) if grid[r, c] == main_color]
+
+        min_r = min(r for r, _ in coords)
+        max_r = max(r for r, _ in coords)
+        min_c = min(c for _, c in coords)
+        max_c = max(c for _, c in coords)
+
+        new = np.zeros((max_r - min_r + 1, max_c - min_c + 1), dtype=grid.dtype)
+
+        for r in range(min_r, max_r + 1):
+            for c in range(min_c, max_c + 1):
+                if grid[r, c] == main_color:
+                    new[r - min_r, c - min_c] = main_color
+
+        return new
+
+class DiagonalGrowOp(Operation):
+    def apply(self, grid):
+        h, w = grid.shape
+        new = grid.copy()
+
+        for r in range(h):
+            for c in range(w):
+                if grid[r, c] != 0:
+                    color = grid[r, c]
+
+                    if r + 1 < h and c + 1 < w:
+                        if new[r + 1, c + 1] == 0:
+                            new[r + 1, c + 1] = color
+
+        return new
+
 class CompareHalvesCustomOp(Operation):
     def apply(self, grid):
         rows, cols = grid.shape
@@ -363,7 +443,51 @@ def is_row_fill_problem(training_sets):
     return True
 
 
+def is_line_from_unique_pixel(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
 
+        unique = find_unique_color_pixel(inp)
+        if not unique:
+            return False
+
+        color, (r, c) = unique
+
+        # check if output has full row or column of that color
+        if not (
+            np.all(out[r, :] == color) or
+            np.all(out[:, c] == color)
+        ):
+            return False
+
+    return True
+
+def is_largest_object_problem(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        largest = TransformationLibrary.extract_largest_object(inp)
+        largest = TransformationLibrary.crop_nonzero(largest)
+
+        if not np.array_equal(largest, out):
+            return False
+
+    return True
+
+
+def is_crop_problem(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        cropped = TransformationLibrary.crop_nonzero(inp)
+
+        if not np.array_equal(cropped, out):
+            return False
+
+    return True
 
 class Transformation:
     """
@@ -1044,14 +1168,30 @@ def generate_object_programs(training_sets):
         CompareHalvesCustomOp()
     ])
 
+    programs.append([
+        ExtendFromUniquePixelOp()
+    ])
+
+    programs.append([
+        ExtractMainColorShapeOp()
+    ])
+
+    programs.append([
+        DiagonalGrowOp()
+    ])
     # ===== AUTO-GENERATED COMPOSITIONS (DEPTH 2) =====
+    new_programs = []
+
+    # LIMIT compositions
     new_programs = []
 
     for op1 in programs:
         for op2 in programs:
-            new_programs.append(op1 + op2)
+            if len(op1) + len(op2) <= 2:   # limit depth
+                new_programs.append(op1 + op2)
 
-    programs.extend(new_programs)
+    programs.extend(new_programs[:100])  # cap total
+
     return programs
 
 def learn_pairwise_mapping(training_sets):
@@ -1137,6 +1277,21 @@ class ArcAgent:
 
         test_input = arc_problem.test_set().get_input_data().data()
         grid = test_input.copy()
+
+        if is_row_fill_problem(training_sets):
+            predictions.append(FillRowIfSameEndsOp().apply(test_input))
+            return predictions[:3]
+        
+        if is_line_from_unique_pixel(training_sets):
+            predictions.append(DrawLineFromPixelOp("horizontal").apply(test_input))
+            predictions.append(DrawLineFromPixelOp("vertical").apply(test_input))
+            return predictions[:3]
+
+
+        if is_largest_object_problem(training_sets):
+            result = TransformationLibrary.extract_largest_object(test_input)
+            return [TransformationLibrary.crop_nonzero(result)]
+
 
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
@@ -1315,33 +1470,36 @@ class ArcAgent:
                     {"color": color}
                 )
             )
-        # Try single transformations first
-        candidate_predictions = []
-        for t in transforms:
-            works = True
+        # # Try single transformations first
+        # candidate_predictions = []
+        # for t in transforms:
+        #     total_score = 0
+        #     works = True
 
-            for arcset in training_sets:
-                inp = arcset.get_input_data().data()
-                out = arcset.get_output_data().data()
+        #     for arcset in training_sets:
+        #         inp = arcset.get_input_data().data()
+        #         out = arcset.get_output_data().data()
 
-                pred = t.apply_transform(inp)
-                if pred is None:
-                    works = False
-                    break
+        #         pred = t.apply_transform(inp)
+        #         if pred is None:
+        #             works = False
+        #             break
 
-                # allow near-match scoring
-                match = safe_match_score(pred, out)
+        #         # allow near-match scoring
+        #         match = safe_match_score(pred, out)
 
-                if not np.array_equal(pred, out):
-                    works = False
-                    break
+        #         score = safe_match_score(pred, out)
+        #         total_score += score
 
-            if works:
-                result = t.apply_transform(test_input)
-                if result is not None:
-                    candidate_predictions.append(result)
-        if candidate_predictions:
-            return candidate_predictions[:3]   
+        #     if works and total_score > 0.9 * len(training_sets):
+        #         result = t.apply_transform(test_input)
+        #         if result is not None:
+        #             candidate_predictions.append(result)    
+                
+        # if candidate_predictions:
+        #     return candidate_predictions[:3]
+
+        # ONLY run program search if nothing worked  
 
         # Try "largest object directly" shortcut
         for arcset in training_sets:
@@ -1393,7 +1551,7 @@ class ArcAgent:
         scored_programs.sort(reverse=True, key=lambda x: x[0])
 
         # ===== PREDICTIONS =====
-        predictions.extend(candidate_predictions[:3])
+        # predictions.extend(candidate_predictions[:3])
 
         for score, program in scored_programs[:3]:
             grid = test_input.copy()

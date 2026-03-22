@@ -116,6 +116,43 @@ class FillOp(Operation):
     def apply(self, grid):
         return np.full_like(grid, self.color)
 
+def flood_fill_background(grid, bg_color, fill_color):
+    result = grid.copy()
+    rows, cols = grid.shape
+    visited = np.zeros_like(grid, dtype=bool)
+    stack = []
+    for r in range(rows):
+        for c in [0, cols - 1]:
+            if result[r, c] == bg_color:
+                stack.append((r, c))
+    for c in range(cols):
+        for r in [0, rows - 1]:
+            if result[r, c] == bg_color:
+                stack.append((r, c))
+    while stack:
+        r, c = stack.pop()
+        if not (0 <= r < rows and 0 <= c < cols):
+            continue
+        if visited[r, c]:
+            continue
+        if result[r, c] != bg_color:
+            continue
+        visited[r, c] = True
+        result[r, c] = fill_color
+        for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+            stack.append((r + dr, c + dc))
+    return result
+
+
+class FillBackgroundAndInteriorOp(Operation):
+    def __init__(self, bg_fill, interior_fill):
+        self.bg_fill = bg_fill
+        self.interior_fill = interior_fill
+
+    def apply(self, grid):
+        result = flood_fill_background(grid, 0, self.bg_fill)
+        result[result == 0] = self.interior_fill
+        return result
 
 class ComposeOp(Operation):
     def __init__(self, ops):
@@ -215,6 +252,32 @@ class SelectSmallestObjectOp(Operation):
     def apply(self, grid):
         return TransformationLibrary.extract_smallest_object(grid)
 
+def is_closed_rectangle(grid, obj_pixels):
+    rows = [r for r, c in obj_pixels]
+    cols = [c for r, c in obj_pixels]
+    rmin, rmax = min(rows), max(rows)
+    cmin, cmax = min(cols), max(cols)
+    expected = set()
+    for r in range(rmin, rmax + 1):
+        expected.add((r, cmin))
+        expected.add((r, cmax))
+    for c in range(cmin, cmax + 1):
+        expected.add((rmin, c))
+        expected.add((rmax, c))
+    return expected.issubset(set(obj_pixels))
+
+
+class RecolorLargestLoopOp(Operation):
+    def apply(self, grid):
+        objects = find_objects(grid)
+        result = grid.copy()
+        closed = [o for o in objects if is_closed_rectangle(grid, o)]
+        if not closed:
+            return None
+        largest = max(closed, key=len)
+        for r, c in largest:
+            result[r, c] = 8
+        return result
 
 class StackObjectsOp(Operation):
     def apply(self, grid):
@@ -259,6 +322,27 @@ class DrawLineFromPixelOp(Operation):
 
         return result
     
+class DrawHalfLineFromPixelOp(Operation):
+    def __init__(self, direction):  # "up", "down", "left", "right"
+        self.direction = direction
+
+    def apply(self, grid):
+        result = grid.copy()
+        found = find_unique_color_pixel(grid)
+        if not found:
+            return None
+        color, (r, c) = found
+
+        if self.direction == "up":
+            result[:r, c] = color
+        elif self.direction == "down":
+            result[r+1:, c] = color
+        elif self.direction == "left":
+            result[r, :c] = color
+        elif self.direction == "right":
+            result[r, c+1:] = color
+
+        return result
 
 class CompareHalvesCustomOp(Operation):
     def apply(self, grid):
@@ -362,18 +446,7 @@ def is_row_fill_problem(training_sets):
 
     return True
 
-class ExtractBoundingBoxOp(Operation):
-    def apply(self, grid):
-        rows = np.any(grid != 0, axis=1)
-        cols = np.any(grid != 0, axis=0)
 
-        if not rows.any() or not cols.any():
-            return None
-
-        rmin, rmax = np.where(rows)[0][[0, -1]]
-        cmin, cmax = np.where(cols)[0][[0, -1]]
-
-        return grid[rmin:rmax+1, cmin:cmax+1]
 
 
 class Transformation:
@@ -883,6 +956,26 @@ def detect_pure_rotation(training_sets):
 
     return None
 
+def detect_pure_shift(training_sets):
+    for dr in range(-3, 4):
+        for dc in range(-3, 4):
+            if dr == 0 and dc == 0:
+                continue
+            all_match = True
+            for arcset in training_sets:
+                inp = arcset.get_input_data().data()
+                out = arcset.get_output_data().data()
+                if inp.shape != out.shape:
+                    all_match = False
+                    break
+                pred = TransformationLibrary.shift(inp, dr, dc)
+                if not np.array_equal(pred, out):
+                    all_match = False
+                    break
+            if all_match:
+                return (dr, dc)
+    return None
+
 
 def detect_color_mapping(training_sets):
     global_mapping = {}
@@ -1034,7 +1127,10 @@ def generate_object_programs(training_sets):
         StackObjectsOp()
     ])
 
-    programs.append([ExtractBoundingBoxOp()])
+    programs.append([
+        RecolorLargestLoopOp()
+    ])
+
     
     # ===== NEW PROGRAMS (THIS IS THE REAL FIX) =====
 
@@ -1056,27 +1152,12 @@ def generate_object_programs(training_sets):
         CompareHalvesCustomOp()
     ])
 
-    # Problem 3de23699
-    for k in [1, 2, 3]:
-        programs.append([
-            SelectLargestObjectOp(),
-            RotateOp(k),
-            CropOp()
-        ])
-    # Problem 5c0a986e
-    programs.append([
-        RowWiseOp(fill_between)
-    ])
-
-    
     # ===== AUTO-GENERATED COMPOSITIONS (DEPTH 2) =====
     new_programs = []
 
     for op1 in programs:
         for op2 in programs:
-            # ONLY compose if op1 is "structure changing"
-            if isinstance(op1[0], (SelectLargestObjectOp, SelectSmallestObjectOp, MapObjectsOp)):
-                new_programs.append(op1 + op2)
+            new_programs.append(op1 + op2)
 
     programs.extend(new_programs)
     return programs
@@ -1265,6 +1346,14 @@ class ArcAgent:
             )
         )
 
+        for direction in ["up", "down", "left", "right"]:
+            transforms.append(
+                Transformation(
+                    f"draw_half_line_{direction}",
+                    lambda g, d=direction: DrawHalfLineFromPixelOp(d).apply(g)
+                )
+            )
+
         transforms.append(
             Transformation(
                 "compare_halves_custom",
@@ -1280,8 +1369,23 @@ class ArcAgent:
         )
 
         transforms.append(
+            Transformation(
+                "recolor_largest_loop",
+                lambda g: RecolorLargestLoopOp().apply(g)
+            )
+        )
+
+        transforms.append(
             Transformation("fill_holes", TransformationLibrary.fill_holes)
         )
+
+        for bg_fill, interior_fill in [(3, 2), (2, 3), (1, 2), (3, 0)]:
+            transforms.append(
+                Transformation(
+                    f"fill_bg_{bg_fill}_interior_{interior_fill}",
+                    lambda g, b=bg_fill, i=interior_fill: FillBackgroundAndInteriorOp(b, i).apply(g)
+                )
+            )
 
         for dr in [-1, 0, 1]:
             for dc in [-1, 0, 1]:
@@ -1297,6 +1401,12 @@ class ArcAgent:
         rotation_k = detect_pure_rotation(training_sets)
         if rotation_k is not None:
             return [np.rot90(test_input, rotation_k)]
+
+        # Fast path: pure shift
+        shift_result = detect_pure_shift(training_sets)
+        if shift_result is not None:
+            dr, dc = shift_result
+            return [TransformationLibrary.shift(test_input, dr, dc)]
 
         # Color mapping detection
         mapping = detect_color_mapping(training_sets)
@@ -1359,9 +1469,7 @@ class ArcAgent:
                 # allow near-match scoring
                 match = safe_match_score(pred, out)
 
-                score = safe_match_score(pred, out)
-
-                if score < 0.75:  # allow near-matches
+                if not np.array_equal(pred, out):
                     works = False
                     break
 
@@ -1389,70 +1497,7 @@ class ArcAgent:
         # ===== OBJECT-CENTRIC SEARCH =====
         programs = generate_object_programs(training_sets)
 
-        # ===== PRIORITY PROGRAMS (RUN FIRST) =====
-        priority_programs = [
-            [DrawLineFromPixelOp("horizontal")],
-            [DrawLineFromPixelOp("vertical")],
-            [RowWiseOp(fill_between)],
-        ]
-
-        programs = priority_programs + programs
-        # ===== HIGH IMPACT FIX #4: ADD MISSING PROGRAMS =====
-        programs.extend([
-            # Fill between same-color endpoints (stronger than full row fill)
-            [RowWiseOp(fill_between)],
-
-            # Map object → crop → rotate (common ARC pattern)
-            [MapObjectsOp(CropOp()), RotateOp(1)],
-            [MapObjectsOp(CropOp()), RotateOp(2)],
-            [MapObjectsOp(CropOp()), RotateOp(3)],
-
-            # Extract object → THEN transform (very common failure mode)
-            [SelectLargestObjectOp(), RotateOp(1)],
-            [SelectLargestObjectOp(), RotateOp(2)],
-            [SelectLargestObjectOp(), RotateOp(3)],
-
-        ])
-        # Object → crop → map color
-        mapping = detect_color_mapping(training_sets)
-        if mapping:
-            programs.append([
-                SelectLargestObjectOp(),
-                CropOp(),
-                ColorMapOp(mapping)
-            ])
-
         scored_programs = []
-        # ===== SMART GATING (DO NOT DROP CRITICAL PROGRAMS) =====
-        def is_critical_program(program):
-            return any(isinstance(op, (
-                DrawLineFromPixelOp,
-                RowWiseOp,
-                CompareHalvesCustomOp
-            )) for op in program)
-
-        filtered_programs = []
-
-        for p in programs:
-            keep = False
-
-            if pattern_type == "spatial_transform":
-                keep = any(isinstance(op, (RotateOp, FlipOp, MapObjectsOp, SelectLargestObjectOp, CropOp)) for op in p)
-
-            elif pattern_type == "color_transform":
-                keep = any(isinstance(op, ColorMapOp) for op in p)
-
-            elif pattern_type == "object_extraction":
-                keep = any(isinstance(op, (SelectLargestObjectOp, SelectSmallestObjectOp, CropOp)) for op in p)
-
-            # ALWAYS KEEP CRITICAL PROGRAMS
-            if is_critical_program(p):
-                keep = True
-
-            if keep:
-                filtered_programs.append(p)
-
-        programs = filtered_programs
 
         for program in programs:
             total_score = 0
@@ -1479,8 +1524,7 @@ class ArcAgent:
                 total_score += score
 
             if valid:
-                length_penalty = 0.01 * len(program)  # penalize longer programs
-                scored_programs.append((total_score - length_penalty, program))
+                scored_programs.append((total_score, program))
 
         # sort best
         scored_programs.sort(reverse=True, key=lambda x: x[0])
@@ -1503,10 +1547,4 @@ class ArcAgent:
         if not predictions:
             predictions.append(np.zeros_like(test_input))
 
-        # ensure unique outputs
-        unique = []
-        for p in predictions:
-            if not any(np.array_equal(p, q) for q in unique):
-                unique.append(p)
-
-        return unique[:3]
+        return predictions[:3]

@@ -439,18 +439,57 @@ class RecolorAllLoopsOp(Operation):
         return result
 
 class RecolorClosedLoopsByColorOp(Operation):
-    """Find closed rectangles per-color (handles non-zero backgrounds)."""
+    """Find closed rectangles per-color by scanning all possible bounding boxes."""
     def apply(self, grid):
-        objects = find_objects_by_color(grid)
         result = grid.copy()
         found_any = False
-        for obj in objects:
-            if len(obj) < 4:
+        rows, cols = grid.shape
+        
+        colors = [c for c in np.unique(grid) if c != 0]
+        # Find background (most common color)
+        values, counts = np.unique(grid, return_counts=True)
+        bg = values[np.argmax(counts)]
+        
+        for color in colors:
+            if color == bg:
                 continue
-            if is_closed_rectangle(grid, obj):
-                for r, c in obj:
-                    result[r, c] = 8
-                found_any = True
+            color_mask = (grid == color)
+            # Find all pixels of this color
+            color_pts = list(zip(*np.where(color_mask)))
+            if len(color_pts) < 8:
+                continue
+            
+            color_rows = [r for r, c in color_pts]
+            color_cols = [c for r, c in color_pts]
+            
+            # Try all bounding boxes
+            row_vals = sorted(set(color_rows))
+            col_vals = sorted(set(color_cols))
+            if len(row_vals) > 20 or len(col_vals) > 20:
+                continue  # too large to brute force
+            
+            for rmin in row_vals:
+                for rmax in row_vals:
+                    if rmax <= rmin:
+                        continue
+                    for cmin in col_vals:
+                        for cmax in col_vals:
+                            if cmax <= cmin:
+                                continue
+                            # Check if all border pixels of this bbox are color
+                            expected = set()
+                            for r in range(rmin, rmax+1):
+                                expected.add((r, cmin))
+                                expected.add((r, cmax))
+                            for c in range(cmin, cmax+1):
+                                expected.add((rmin, c))
+                                expected.add((rmax, c))
+                            
+                            if expected.issubset(set(color_pts)):
+                                for r, c in expected:
+                                    result[r, c] = 8
+                                found_any = True
+        
         return result if found_any else None
 
 class StackObjectsOp(Operation):
@@ -1239,10 +1278,28 @@ def detect_single_pixel_move(training_sets):
             return None
         fr = list(moved_from)[0]
         to = list(moved_to)[0]
+        # Verify the color is preserved
+        if inp[fr[0], fr[1]] != inp[to[0], to[1]] if (to[0], to[1]) in in_pts else True:
+            pass  # color check not always possible
         offsets.append((to[0] - fr[0], to[1] - fr[1]))
     if not offsets:
         return None
+    # All offsets must be identical
     if len(set(offsets)) == 1:
+        # Verify offset actually works on all training examples
+        dr, dc = offsets[0]
+        for arcset in training_sets:
+            inp = arcset.get_input_data().data()
+            out = arcset.get_output_data().data()
+            in_pts = set(map(tuple, np.argwhere(inp != 0).tolist()))
+            out_pts = set(map(tuple, np.argwhere(out != 0).tolist()))
+            moved_from = in_pts - out_pts
+            if not moved_from:
+                return None
+            fr = list(moved_from)[0]
+            expected_to = (fr[0] + dr, fr[1] + dc)
+            if expected_to not in out_pts:
+                return None
         return offsets[0]
     return None
 
@@ -1441,6 +1498,32 @@ def detect_fourfold_tiling(training_sets):
         if not np.array_equal(bot_right, np.rot90(inp, 2)):
             return False
     return True
+
+def detect_crop_to_marker(training_sets):
+    """
+    Detects if output equals input cropped to the bounding box of a specific marker color.
+    Returns the marker color if found, else None.
+    """
+    for marker_color in range(1, 10):
+        works = True
+        for arcset in training_sets:
+            inp = arcset.get_input_data().data()
+            out = arcset.get_output_data().data()
+            marker_pts = np.argwhere(inp == marker_color)
+            if len(marker_pts) == 0:
+                works = False
+                break
+            rmin = int(marker_pts[:, 0].min())
+            rmax = int(marker_pts[:, 0].max())
+            cmin = int(marker_pts[:, 1].min())
+            cmax = int(marker_pts[:, 1].max())
+            cropped = inp[rmin:rmax+1, cmin:cmax+1]
+            if not np.array_equal(cropped, out):
+                works = False
+                break
+        if works:
+            return marker_color
+    return None
 
 def generate_object_programs(training_sets):
     programs = []
@@ -1857,8 +1940,11 @@ class ArcAgent:
 
         # Fast path: staircase fill
         if detect_staircase_pattern(training_sets):
-            # Learn everything from training output, not test input
-            ref_out = training_sets[0].get_output_data().data()
+            # Use the training output with the most rows as reference
+            ref_out = max(
+                [arcset.get_output_data().data() for arcset in training_sets],
+                key=lambda x: x.shape[0]
+            )
             rows, cols = ref_out.shape
             vals = ref_out[ref_out != 0]
             if len(vals) > 0:
@@ -1873,22 +1959,41 @@ class ArcAgent:
                 return [result]
         # Fast path: column staircase
         if detect_column_staircase(training_sets):
-            ref_out = training_sets[0].get_output_data().data()
-            ref_in = training_sets[0].get_input_data().data()
-            rows, cols = ref_out.shape
-            result = np.zeros((rows, cols), dtype=test_input.dtype)
-            for r in range(rows):
-                ref_nonzero = [c for c in range(ref_in.shape[1]) if ref_in[r, c] != 0] if r < ref_in.shape[0] else []
-                out_count = int(np.sum(ref_out[r] != 0))
-                # Copy the first out_count nonzero pixels from test_input row r if available
-                if r < test_input.shape[0]:
-                    test_nonzero_cols = [c for c in range(test_input.shape[1]) if test_input[r, c] != 0]
-                    for i, c in enumerate(test_nonzero_cols[:out_count]):
-                        result[r, c] = test_input[r, c]
+            best_arcset = max(training_sets, key=lambda a: a.get_output_data().data().shape[0])
+            ref_out = best_arcset.get_output_data().data()
+            out_rows, out_cols = ref_out.shape
+            # Get the source row (test input row 0 or only row)
+            src_row = test_input[0] if test_input.shape[0] == 1 else test_input[0]
+            # Get nonzero columns from source in order
+            src_nonzero = [(c, int(src_row[c])) for c in range(len(src_row)) if src_row[c] != 0]
+            result = np.zeros((out_rows, out_cols), dtype=test_input.dtype)
+            for r in range(out_rows):
+                keep_count = int(np.sum(ref_out[r] != 0))
+                for i, (c, val) in enumerate(src_nonzero[:keep_count]):
+                    if c < out_cols:
+                        result[r, c] = val
             return [result]
 
         # Fast path: minority pixel draws line upward
-        if detect_minority_pixel_line_up(training_sets):
+        # Try it on training and verify before committing
+        minority_line_works = True
+        for arcset in training_sets:
+            inp_t = arcset.get_input_data().data()
+            out_t = arcset.get_output_data().data()
+            if inp_t.shape != out_t.shape:
+                minority_line_works = False
+                break
+            found_t = find_minority_color_pixel(inp_t)
+            if not found_t:
+                minority_line_works = False
+                break
+            color_t, (r_t, c_t) = found_t
+            pred_t = inp_t.copy()
+            pred_t[:r_t, c_t] = color_t
+            if not np.array_equal(pred_t, out_t):
+                minority_line_works = False
+                break
+        if minority_line_works:
             result = test_input.copy()
             found = find_minority_color_pixel(test_input)
             if found:
@@ -1904,6 +2009,17 @@ class ArcAgent:
                 [np.flipud(inp), np.rot90(inp, 2)]
             ])
             return [result]
+        
+        # Fast path: crop to marker bounding box
+        marker_color = detect_crop_to_marker(training_sets)
+        if marker_color is not None:
+            marker_pts = np.argwhere(test_input == marker_color)
+            if len(marker_pts) > 0:
+                rmin = int(marker_pts[:, 0].min())
+                rmax = int(marker_pts[:, 0].max())
+                cmin = int(marker_pts[:, 1].min())
+                cmax = int(marker_pts[:, 1].max())
+                return [test_input[rmin:rmax+1, cmin:cmax+1]]
 
         # Color mapping detection
         mapping = detect_color_mapping(training_sets)

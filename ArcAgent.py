@@ -133,6 +133,115 @@ class DiagonalExpandOp(Operation):
 
         return result
 
+class DiagonalTailOp(Operation):
+    """Each object gets a single-pixel trail going diagonally away from the centroid of all objects."""
+    def apply(self, grid):
+        objects = find_objects(grid)
+        if len(objects) < 2:
+            return None
+
+        result = grid.copy()
+        rows, cols = grid.shape
+
+        all_r = [r for obj in objects for r, c in obj]
+        all_c = [c for obj in objects for r, c in obj]
+        cr = sum(all_r) / len(all_r)
+        cc = sum(all_c) / len(all_c)
+
+        for obj in objects:
+            obj_r = sum(r for r, c in obj) / len(obj)
+            obj_c = sum(c for r, c in obj) / len(obj)
+
+            dr = 1 if obj_r > cr else -1
+            dc = 1 if obj_c > cc else -1
+
+            color = grid[obj[0][0], obj[0][1]]
+
+            if dr < 0:
+                edge_r = min(r for r, c in obj)
+            else:
+                edge_r = max(r for r, c in obj)
+            if dc < 0:
+                edge_c = min(c for r, c in obj)
+            else:
+                edge_c = max(c for r, c in obj)
+
+            r, c = edge_r + dr, edge_c + dc
+            while 0 <= r < rows and 0 <= c < cols:
+                if result[r, c] == 0:
+                    result[r, c] = color
+                r += dr
+                c += dc
+
+        return result
+
+class StaircaseFillOp(Operation):
+    def apply(self, grid):
+        rows, cols = grid.shape
+        vals = grid[grid != 0]
+        if len(vals) == 0:
+            return None
+        unique, counts = np.unique(vals, return_counts=True)
+        color = unique[np.argmax(counts)]
+
+        row_widths = [int(np.sum(grid[r] != 0)) for r in range(rows)]
+        start_w = min(row_widths) if row_widths else 1
+
+        result = np.zeros_like(grid)
+        for r in range(rows):
+            w = min(start_w + r, cols)
+            result[r, :w] = color
+        return result
+
+class ColumnStaircaseOp(Operation):
+    def apply(self, grid):
+        rows, cols = grid.shape
+        result = grid.copy()
+        for r in range(rows):
+            if r > 0:
+                result[r, cols - r:] = 0
+        return result
+
+class ReflectInteriorOutsideOp(Operation):
+    def apply(self, grid):
+        rows, cols = grid.shape
+        result = grid.copy()
+
+        rect_pixels = list(zip(*np.where(grid == 2)))
+        if not rect_pixels:
+            return None
+
+        rect_rows = [r for r, c in rect_pixels]
+        rect_cols = [c for r, c in rect_pixels]
+        rmin, rmax = min(rect_rows), max(rect_rows)
+        cmin, cmax = min(rect_cols), max(rect_cols)
+
+        interior_pixels = []
+        interior_color = None
+        for r in range(rmin + 1, rmax):
+            for c in range(cmin + 1, cmax):
+                if grid[r, c] != 0 and grid[r, c] != 2:
+                    interior_pixels.append((r, c))
+                    interior_color = grid[r, c]
+
+        if not interior_pixels:
+            return None
+
+        for r, c in interior_pixels:
+            result[r, c] = 0
+
+        for r, c in interior_pixels:
+            new_r = 2 * rmin - r
+            if 0 <= new_r < rows:
+                result[new_r, c] = interior_color
+
+        for r, c in interior_pixels:
+            new_r = 2 * rmax - r
+            if 0 <= new_r < rows:
+                result[new_r, c] = interior_color
+
+        return result
+
 def flood_fill_background(grid, bg_color, fill_color):
     result = grid.copy()
     rows, cols = grid.shape
@@ -296,6 +405,16 @@ class RecolorLargestLoopOp(Operation):
             result[r, c] = 8
         return result
 
+class RecolorAllLoopsOp(Operation):
+    def apply(self, grid):
+        objects = find_objects(grid)
+        result = grid.copy()
+        for obj in objects:
+            if is_closed_rectangle(grid, obj):
+                for r, c in obj:
+                    result[r, c] = 8
+        return result
+
 class StackObjectsOp(Operation):
     def apply(self, grid):
         return TransformationLibrary.stack_objects_vertically(grid)
@@ -359,6 +478,16 @@ class DrawHalfLineFromPixelOp(Operation):
         elif self.direction == "right":
             result[r, c+1:] = color
 
+        return result
+
+class DrawUpwardFromMinorityOp(Operation):
+    def apply(self, grid):
+        result = grid.copy()
+        found = find_minority_color_pixel(grid)
+        if not found:
+            return None
+        color, (r, c) = found
+        result[:r, c] = color
         return result
 
 class CompareHalvesCustomOp(Operation):
@@ -437,6 +566,17 @@ def find_unique_color_pixel(grid):
             return (v, coords[0])
     return None
 
+def find_minority_color_pixel(grid):
+    """Find a pixel whose color appears fewer times than any other nonzero color."""
+    values, counts = np.unique(grid, return_counts=True)
+    pairs = [(v, c) for v, c in zip(values, counts) if v != 0]
+    if not pairs:
+        return None
+    pairs.sort(key=lambda x: x[1])
+    rarest_val = pairs[0][0]
+    coords = np.argwhere(grid == rarest_val)
+    return (rarest_val, coords[0])
+
 def is_row_fill_problem(training_sets):
     for arcset in training_sets:
         inp = arcset.get_input_data().data()
@@ -463,7 +603,32 @@ def is_row_fill_problem(training_sets):
 
     return True
 
-
+def detect_single_pixel_move(training_sets):
+    """If each example has exactly 2 nonzero pixels and one moves to a new location."""
+    offsets = []
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        in_pts = list(zip(*np.where(inp != 0)))
+        out_pts = list(zip(*np.where(out != 0)))
+        if len(in_pts) != len(out_pts):
+            return None
+        # find which pixel moved
+        in_set = set(map(tuple, in_pts))
+        out_set = set(map(tuple, out_pts))
+        moved_from = in_set - out_set
+        moved_to = out_set - in_set
+        if len(moved_from) != 1 or len(moved_to) != 1:
+            return None
+        fr = list(moved_from)[0]
+        to = list(moved_to)[0]
+        offsets.append((to[0]-fr[0], to[1]-fr[1], inp[fr[0], fr[1]], inp[fr[0], fr[1]]))
+    # check consistent
+    drs = set(o[0] for o in offsets)
+    dcs = set(o[1] for o in offsets)
+    if len(drs)==1 and len(dcs)==1:
+        return list(drs)[0], list(dcs)[0]
+    return None
 
 
 class Transformation:
@@ -994,6 +1159,29 @@ def detect_pure_shift(training_sets):
     return None
 
 
+def detect_single_pixel_move(training_sets):
+    """Detects if a single colored pixel moves by a consistent offset across all examples."""
+    offsets = []
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        if inp.shape != out.shape:
+            return None
+        in_pts = set(map(tuple, np.argwhere(inp != 0).tolist()))
+        out_pts = set(map(tuple, np.argwhere(out != 0).tolist()))
+        moved_from = in_pts - out_pts
+        moved_to = out_pts - in_pts
+        if len(moved_from) != 1 or len(moved_to) != 1:
+            return None
+        fr = list(moved_from)[0]
+        to = list(moved_to)[0]
+        offsets.append((to[0] - fr[0], to[1] - fr[1]))
+    if not offsets:
+        return None
+    if len(set(offsets)) == 1:
+        return offsets[0]
+    return None
+
 def detect_color_mapping(training_sets):
     global_mapping = {}
 
@@ -1112,6 +1300,33 @@ def detect_single_color_replacement(training_sets):
 
     return color
 
+def detect_staircase_pattern(training_sets):
+    """Returns True if outputs are staircase-shaped filled triangles."""
+    for arcset in training_sets:
+        out = arcset.get_output_data().data()
+        nonzero_counts = [np.sum(out[r] != 0) for r in range(out.shape[0])]
+        if len(nonzero_counts) < 2:
+            return False
+        diffs = [nonzero_counts[i+1] - nonzero_counts[i] for i in range(len(nonzero_counts)-1)]
+        if not all(d == 1 for d in diffs):
+            return False
+    return True
+
+def detect_column_staircase(training_sets):
+    """Each row of output drops one more column from the right."""
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        if inp.shape != out.shape:
+            return False
+        counts = [int(np.sum(out[r] != 0)) for r in range(out.shape[0])]
+        if len(counts) < 2:
+            return False
+        diffs = [counts[i] - counts[i+1] for i in range(len(counts)-1)]
+        if not all(d == 1 for d in diffs):
+            return False
+    return True
+
 def generate_object_programs(training_sets):
     programs = []
 
@@ -1159,6 +1374,14 @@ def generate_object_programs(training_sets):
 
     programs.append([
         MapObjectsOp(DiagonalExpandOp())
+    ])
+
+    programs.append([
+        DiagonalTailOp()
+    ])
+
+    programs.append([
+        RecolorAllLoopsOp()
     ])
     
     # ===== NEW PROGRAMS (THIS IS THE REAL FIX) =====
@@ -1385,6 +1608,13 @@ class ArcAgent:
 
         transforms.append(
             Transformation(
+                "draw_up_from_minority",
+                lambda g: DrawUpwardFromMinorityOp().apply(g)
+            )
+        )
+
+        transforms.append(
+            Transformation(
                 "compare_halves_custom",
                 lambda g: CompareHalvesCustomOp().apply(g)
             )
@@ -1405,6 +1635,20 @@ class ArcAgent:
         )
 
         transforms.append(
+            Transformation(
+                "recolor_all_loops",
+                lambda g: RecolorAllLoopsOp().apply(g)
+            )
+        )
+
+        transforms.append(
+            Transformation(
+                "reflect_interior_outside",
+                lambda g: ReflectInteriorOutsideOp().apply(g)
+            )
+        )
+
+        transforms.append(
             Transformation("fill_holes", TransformationLibrary.fill_holes)
         )
 
@@ -1414,7 +1658,14 @@ class ArcAgent:
                 lambda g: DiagonalExpandOp().apply(g)
             )
         )
-
+        
+        transforms.append(
+            Transformation(
+                "diagonal_tail",
+                lambda g: DiagonalTailOp().apply(g)
+            )
+        )
+        
         for bg_fill, interior_fill in [(3, 2), (2, 3), (1, 2), (3, 0)]:
             transforms.append(
                 Transformation(
@@ -1443,6 +1694,32 @@ class ArcAgent:
         if shift_result is not None:
             dr, dc = shift_result
             return [TransformationLibrary.shift(test_input, dr, dc)]
+        
+        # Fast path: single pixel move
+        single_move = detect_single_pixel_move(training_sets)
+        if single_move is not None:
+            dr, dc = single_move
+            result = test_input.copy()
+            rarest = find_rarest_color(test_input)
+            pts = np.argwhere(test_input == rarest)
+            for pt in pts:
+                r, c = pt
+                result[r, c] = 0
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < result.shape[0] and 0 <= nc < result.shape[1]:
+                    result[nr, nc] = rarest
+            return [result]
+
+        # Fast path: staircase fill
+        if detect_staircase_pattern(training_sets):
+            pred = StaircaseFillOp().apply(test_input)
+            if pred is not None:
+                return [pred]
+        # Fast path: column staircase (drop one column per row)
+        if detect_column_staircase(training_sets):
+            pred = ColumnStaircaseOp().apply(test_input)
+            if pred is not None:
+                return [pred]
 
         # Color mapping detection
         mapping = detect_color_mapping(training_sets)
@@ -1601,5 +1878,11 @@ class ArcAgent:
 
                 if grid is not None:
                     predictions.append(grid)
+
+        # ABSOLUTE LAST RESORT: always return something
+        if not predictions:
+            predictions.append(test_input.copy())
+            predictions.append(TransformationLibrary.horizontal_flip(test_input))
+            predictions.append(TransformationLibrary.vertical_flip(test_input))
 
         return predictions[:3]

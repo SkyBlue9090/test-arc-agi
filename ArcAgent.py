@@ -116,6 +116,23 @@ class FillOp(Operation):
     def apply(self, grid):
         return np.full_like(grid, self.color)
 
+class DiagonalExpandOp(Operation):
+    def apply(self, grid):
+        result = grid.copy()
+        rows, cols = grid.shape
+
+        for r in range(rows):
+            for c in range(cols):
+                if grid[r, c] != 0:
+                    color = grid[r, c]
+
+                    if r+1 < rows and c+1 < cols:
+                        result[r+1, c+1] = color
+                    if r-1 >= 0 and c-1 >= 0:
+                        result[r-1, c-1] = color
+
+        return result
+
 def flood_fill_background(grid, bg_color, fill_color):
     result = grid.copy()
     rows, cols = grid.shape
@@ -1128,9 +1145,21 @@ def generate_object_programs(training_sets):
     ])
 
     programs.append([
+        MapObjectsOp(CropOp())
+    ])
+
+    programs.append([
+        MapObjectsOp(RotateOp(1)),
+        MapObjectsOp(CropOp())
+    ])
+
+    programs.append([
         RecolorLargestLoopOp()
     ])
 
+    programs.append([
+        MapObjectsOp(DiagonalExpandOp())
+    ])
     
     # ===== NEW PROGRAMS (THIS IS THE REAL FIX) =====
 
@@ -1379,6 +1408,13 @@ class ArcAgent:
             Transformation("fill_holes", TransformationLibrary.fill_holes)
         )
 
+        transforms.append(
+            Transformation(
+                "diagonal_expand",
+                lambda g: DiagonalExpandOp().apply(g)
+            )
+        )
+
         for bg_fill, interior_fill in [(3, 2), (2, 3), (1, 2), (3, 0)]:
             transforms.append(
                 Transformation(
@@ -1454,8 +1490,11 @@ class ArcAgent:
             )
         # Try single transformations first
         candidate_predictions = []
+        scored_transforms = []
+
         for t in transforms:
-            works = True
+            total_score = 0
+            valid = True
 
             for arcset in training_sets:
                 inp = arcset.get_input_data().data()
@@ -1463,20 +1502,27 @@ class ArcAgent:
 
                 pred = t.apply_transform(inp)
                 if pred is None:
-                    works = False
+                    valid = False
                     break
 
-                # allow near-match scoring
-                match = safe_match_score(pred, out)
-
-                if not np.array_equal(pred, out):
-                    works = False
+                score = safe_match_score(pred, out)
+                if score < 0:
+                    valid = False
                     break
 
-            if works:
-                result = t.apply_transform(test_input)
-                if result is not None:
-                    candidate_predictions.append(result)
+                total_score += score
+
+            if valid:
+                scored_transforms.append((total_score, t))
+
+        # NOW sort AFTER loop
+        scored_transforms.sort(reverse=True, key=lambda x: x[0])
+
+        # NOW generate predictions
+        for score, t in scored_transforms[:3]:
+            result = t.apply_transform(test_input)
+            if result is not None:
+                candidate_predictions.append(result)
         if candidate_predictions:
             return candidate_predictions[:3]   
 
@@ -1545,6 +1591,15 @@ class ArcAgent:
 
         # fallback ONLY if empty
         if not predictions:
-            predictions.append(np.zeros_like(test_input))
+            for score, program in scored_programs[:3]:
+                grid = test_input.copy()
+
+                for op in program:
+                    grid = op.apply(grid)
+                    if grid is None:
+                        break
+
+                if grid is not None:
+                    predictions.append(grid)
 
         return predictions[:3]

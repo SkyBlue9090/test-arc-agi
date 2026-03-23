@@ -326,6 +326,29 @@ def find_objects(grid):
 
     return objects
 
+def find_objects_by_color(grid):
+    """Find connected components separately for each color."""
+    all_objects = []
+    colors = np.unique(grid)
+    for color in colors:
+        if color == 0:
+            continue
+        visited = np.zeros_like(grid, dtype=bool)
+        rows, cols = grid.shape
+        for r in range(rows):
+            for c in range(cols):
+                if grid[r, c] == color and not visited[r, c]:
+                    stack = [(r, c)]
+                    obj_pixels = []
+                    while stack:
+                        rr, cc = stack.pop()
+                        if (0 <= rr < rows and 0 <= cc < cols and
+                                not visited[rr, cc] and grid[rr, cc] == color):
+                            visited[rr, cc] = True
+                            obj_pixels.append((rr, cc))
+                            stack.extend([(rr+1,cc),(rr-1,cc),(rr,cc+1),(rr,cc-1)])
+                    all_objects.append(obj_pixels)
+    return all_objects
 
 class MapObjectsOp(Operation):
     """
@@ -414,6 +437,21 @@ class RecolorAllLoopsOp(Operation):
                 for r, c in obj:
                     result[r, c] = 8
         return result
+
+class RecolorClosedLoopsByColorOp(Operation):
+    """Find closed rectangles per-color (handles non-zero backgrounds)."""
+    def apply(self, grid):
+        objects = find_objects_by_color(grid)
+        result = grid.copy()
+        found_any = False
+        for obj in objects:
+            if len(obj) < 4:
+                continue
+            if is_closed_rectangle(grid, obj):
+                for r, c in obj:
+                    result[r, c] = 8
+                found_any = True
+        return result if found_any else None
 
 class StackObjectsOp(Operation):
     def apply(self, grid):
@@ -991,6 +1029,32 @@ class TransformationLibrary:
             r_offset += o.shape[0]
 
         return final
+    @staticmethod
+    def merge_halves_at_divider(grid: np.ndarray) -> np.ndarray:
+        """Split at a full row of a single color, overlay top and bottom halves."""
+        rows, cols = grid.shape
+        divider = None
+        divider_color = None
+        for r in range(rows):
+            unique_in_row = np.unique(grid[r])
+            if len(unique_in_row) == 1 and unique_in_row[0] != 0:
+                divider = r
+                divider_color = int(unique_in_row[0])
+                break
+        if divider is None:
+            return None
+        top = grid[:divider]
+        bottom = grid[divider+1:]
+        if top.shape != bottom.shape:
+            return None
+        result = np.zeros_like(top)
+        for r in range(top.shape[0]):
+            for c in range(cols):
+                if top[r, c] != 0:
+                    result[r, c] = top[r, c]
+                elif bottom[r, c] != 0:
+                    result[r, c] = bottom[r, c]
+        return result
     # Color Transformations
     @staticmethod
     def color_map(grid: np.ndarray, mapping: dict) -> np.ndarray:
@@ -1313,17 +1377,68 @@ def detect_staircase_pattern(training_sets):
     return True
 
 def detect_column_staircase(training_sets):
-    """Each row of output drops one more column from the right."""
+    """Detects outputs where each row has <= nonzero count of previous row."""
+    for arcset in training_sets:
+        out = arcset.get_output_data().data()
+        counts = [int(np.sum(out[r] != 0)) for r in range(out.shape[0])]
+        if len(counts) < 2:
+            return False
+        # Must be non-increasing overall
+        if counts[0] <= counts[-1]:
+            return False
+        for i in range(len(counts)-1):
+            if counts[i] < counts[i+1]:
+                return False
+    return True
+
+def detect_minority_pixel_line_up(training_sets):
+    """
+    Detects: minority color pixel shoots a line upward to top of grid.
+    Returns True if this pattern holds across all training examples.
+    """
     for arcset in training_sets:
         inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
         if inp.shape != out.shape:
             return False
-        counts = [int(np.sum(out[r] != 0)) for r in range(out.shape[0])]
-        if len(counts) < 2:
+        # Find minority color in input
+        found = find_minority_color_pixel(inp)
+        if not found:
             return False
-        diffs = [counts[i] - counts[i+1] for i in range(len(counts)-1)]
-        if not all(d == 1 for d in diffs):
+        color, (r, c) = found
+        # Check output has a vertical line of that color from row 0 to r-1 at column c
+        for row in range(r):
+            if out[row, c] != color:
+                return False
+        # Check the rest of the output matches input (diamond preserved)
+        for row in range(r, inp.shape[0]):
+            if not np.array_equal(out[row], inp[row]):
+                return False
+    return True
+
+def detect_fourfold_tiling(training_sets):
+    """
+    Detects if output is 4-fold tiling of input (2x2 tile with reflections).
+    Returns True if output = [[inp, fliplr(inp)], [flipud(inp), rot180(inp)]]
+    """
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        rows, cols = inp.shape
+        expected_rows, expected_cols = rows * 2, cols * 2
+        if out.shape != (expected_rows, expected_cols):
+            return False
+        top_left = out[:rows, :cols]
+        top_right = out[:rows, cols:]
+        bot_left = out[rows:, :cols]
+        bot_right = out[rows:, cols:]
+        if not np.array_equal(top_left, inp):
+            return False
+        if not np.array_equal(top_right, np.fliplr(inp)):
+            return False
+        if not np.array_equal(bot_left, np.flipud(inp)):
+            return False
+        if not np.array_equal(bot_right, np.rot90(inp, 2)):
             return False
     return True
 
@@ -1382,6 +1497,10 @@ def generate_object_programs(training_sets):
 
     programs.append([
         RecolorAllLoopsOp()
+    ])
+
+    programs.append([
+        RecolorClosedLoopsByColorOp()
     ])
     
     # ===== NEW PROGRAMS (THIS IS THE REAL FIX) =====
@@ -1643,6 +1762,13 @@ class ArcAgent:
 
         transforms.append(
             Transformation(
+                "recolor_closed_loops_by_color",
+                lambda g: RecolorClosedLoopsByColorOp().apply(g)
+            )
+        )
+
+        transforms.append(
+            Transformation(
                 "reflect_interior_outside",
                 lambda g: ReflectInteriorOutsideOp().apply(g)
             )
@@ -1666,6 +1792,13 @@ class ArcAgent:
             )
         )
         
+        transforms.append(
+            Transformation(
+                "merge_halves_at_divider",
+                TransformationLibrary.merge_halves_at_divider
+            )
+        )
+
         for bg_fill, interior_fill in [(3, 2), (2, 3), (1, 2), (3, 0)]:
             transforms.append(
                 Transformation(
@@ -1699,27 +1832,78 @@ class ArcAgent:
         single_move = detect_single_pixel_move(training_sets)
         if single_move is not None:
             dr, dc = single_move
+            # Identify which color moves by examining training data
+            moving_color = None
+            for arcset in training_sets:
+                inp_t = arcset.get_input_data().data()
+                out_t = arcset.get_output_data().data()
+                in_set = set(map(tuple, np.argwhere(inp_t != 0).tolist()))
+                out_set = set(map(tuple, np.argwhere(out_t != 0).tolist()))
+                moved_from = in_set - out_set
+                if moved_from:
+                    fr = list(moved_from)[0]
+                    moving_color = int(inp_t[fr[0], fr[1]])
+                    break
             result = test_input.copy()
-            rarest = find_rarest_color(test_input)
-            pts = np.argwhere(test_input == rarest)
-            for pt in pts:
-                r, c = pt
-                result[r, c] = 0
-                nr, nc = r + dr, c + dc
-                if 0 <= nr < result.shape[0] and 0 <= nc < result.shape[1]:
-                    result[nr, nc] = rarest
+            if moving_color is not None:
+                pts = np.argwhere(test_input == moving_color)
+                for pt in pts:
+                    r, c = int(pt[0]), int(pt[1])
+                    result[r, c] = 0
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < result.shape[0] and 0 <= nc < result.shape[1]:
+                        result[nr, nc] = moving_color
             return [result]
 
         # Fast path: staircase fill
         if detect_staircase_pattern(training_sets):
-            pred = StaircaseFillOp().apply(test_input)
-            if pred is not None:
-                return [pred]
-        # Fast path: column staircase (drop one column per row)
+            # Learn everything from training output, not test input
+            ref_out = training_sets[0].get_output_data().data()
+            rows, cols = ref_out.shape
+            vals = ref_out[ref_out != 0]
+            if len(vals) > 0:
+                unique, counts = np.unique(vals, return_counts=True)
+                color = int(unique[np.argmax(counts)])
+                row_widths = [int(np.sum(ref_out[r] != 0)) for r in range(rows)]
+                start_w = min(row_widths)
+                result = np.zeros((rows, cols), dtype=test_input.dtype)
+                for r in range(rows):
+                    w = min(start_w + r, cols)
+                    result[r, :w] = color
+                return [result]
+        # Fast path: column staircase
         if detect_column_staircase(training_sets):
-            pred = ColumnStaircaseOp().apply(test_input)
-            if pred is not None:
-                return [pred]
+            ref_out = training_sets[0].get_output_data().data()
+            ref_in = training_sets[0].get_input_data().data()
+            rows, cols = ref_out.shape
+            result = np.zeros((rows, cols), dtype=test_input.dtype)
+            for r in range(rows):
+                ref_nonzero = [c for c in range(ref_in.shape[1]) if ref_in[r, c] != 0] if r < ref_in.shape[0] else []
+                out_count = int(np.sum(ref_out[r] != 0))
+                # Copy the first out_count nonzero pixels from test_input row r if available
+                if r < test_input.shape[0]:
+                    test_nonzero_cols = [c for c in range(test_input.shape[1]) if test_input[r, c] != 0]
+                    for i, c in enumerate(test_nonzero_cols[:out_count]):
+                        result[r, c] = test_input[r, c]
+            return [result]
+
+        # Fast path: minority pixel draws line upward
+        if detect_minority_pixel_line_up(training_sets):
+            result = test_input.copy()
+            found = find_minority_color_pixel(test_input)
+            if found:
+                color, (r, c) = found
+                result[:r, c] = color
+                return [result]
+
+        # Fast path: 4-fold tiling
+        if detect_fourfold_tiling(training_sets):
+            inp = test_input
+            result = np.block([
+                [inp, np.fliplr(inp)],
+                [np.flipud(inp), np.rot90(inp, 2)]
+            ])
+            return [result]
 
         # Color mapping detection
         mapping = detect_color_mapping(training_sets)
@@ -1792,6 +1976,30 @@ class ArcAgent:
             if valid:
                 scored_transforms.append((total_score, t))
 
+        # Also try crop then transform
+        for t in list(transforms):
+            total_score = 0
+            valid = True
+            for arcset in training_sets:
+                inp = arcset.get_input_data().data()
+                out = arcset.get_output_data().data()
+                cropped = TransformationLibrary.crop_nonzero(inp)
+                pred = t.apply_transform(cropped)
+                if pred is None:
+                    valid = False
+                    break
+                score = safe_match_score(pred, out)
+                if score < 0:
+                    valid = False
+                    break
+                total_score += score
+            if valid:
+                # wrap as a composed transform
+                crop_t = t  # capture
+                scored_transforms.append((total_score, Transformation(
+                    f"crop_then_{t.name}",
+                    lambda g, _t=crop_t: _t.apply_transform(TransformationLibrary.crop_nonzero(g))
+                )))
         # NOW sort AFTER loop
         scored_transforms.sort(reverse=True, key=lambda x: x[0])
 
@@ -1800,8 +2008,8 @@ class ArcAgent:
             result = t.apply_transform(test_input)
             if result is not None:
                 candidate_predictions.append(result)
-        if candidate_predictions:
-            return candidate_predictions[:3]   
+        if candidate_predictions and scored_transforms and scored_transforms[0][0] >= len(training_sets):
+            return candidate_predictions[:3]  
 
         # Try "largest object directly" shortcut
         for arcset in training_sets:

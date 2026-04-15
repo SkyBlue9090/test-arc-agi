@@ -5,7 +5,6 @@ from ArcData import ArcData
 from ArcSet import ArcSet
 from typing import Callable, Any
 
-
 def get_connected_components(grid):
     visited = set()
     components = []

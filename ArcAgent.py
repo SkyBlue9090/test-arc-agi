@@ -1,3 +1,8 @@
+#31d5ba1a - XOR
+#195ba7dc  - OR
+#c8b7cc0f - Counting pixels inside rectangle
+#bbb1b8b6 - Overlay if no overlap, else left only
+
 import numpy as np
 
 from ArcProblem import ArcProblem
@@ -1441,6 +1446,216 @@ def detect_fourfold_tiling(training_sets):
             return False
     return True
 
+
+def detect_xor_two_halves(training_sets):
+
+    color_out = None
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        rows, cols = inp.shape
+        if rows % 2 != 0:
+            return None
+        half = rows // 2
+        if out.shape != (half, cols):
+            return None
+        top = inp[:half]
+        bot = inp[half:]
+        top_colors = set(np.unique(top).tolist()) - {0}
+        bot_colors = set(np.unique(bot).tolist()) - {0}
+        if len(top_colors) != 1 or len(bot_colors) != 1:
+            return None
+        color_a = int(list(top_colors)[0])
+        color_b = int(list(bot_colors)[0])
+        out_colors = set(np.unique(out).tolist()) - {0}
+        if len(out_colors) != 1:
+            return None
+        c_out = int(list(out_colors)[0])
+        expected = np.where((top == color_a) ^ (bot == color_b), c_out, 0)
+        if not np.array_equal(expected, out):
+            return None
+        if color_out is None:
+            color_out = c_out
+        elif color_out != c_out:
+            return None
+    return color_out
+
+
+def solve_xor_two_halves(training_sets, test_input):
+    color_out = detect_xor_two_halves(training_sets)
+    if color_out is None:
+        return None
+    rows, cols = test_input.shape
+    if rows % 2 != 0:
+        return None
+    half = rows // 2
+    top = test_input[:half]
+    bot = test_input[half:]
+    top_colors = set(np.unique(top).tolist()) - {0}
+    bot_colors = set(np.unique(bot).tolist()) - {0}
+    if len(top_colors) != 1 or len(bot_colors) != 1:
+        return None
+    color_a = int(list(top_colors)[0])
+    color_b = int(list(bot_colors)[0])
+    result = np.where((top == color_a) ^ (bot == color_b), color_out, 0)
+    return result.astype(test_input.dtype)
+
+
+def detect_or_two_panels(training_sets):
+    result_params = None
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        rows, cols = inp.shape
+        div_col = None
+        for c in range(cols):
+            unique_vals = np.unique(inp[:, c])
+            if len(unique_vals) == 1 and unique_vals[0] != 0:
+                left_width = c
+                right_width = cols - c - 1
+                if left_width == right_width:
+                    div_col = c
+                    break
+        if div_col is None:
+            return None
+        left = inp[:, :div_col]
+        right = inp[:, div_col + 1:]
+        if left.shape[1] == 0 or right.shape[1] == 0:
+            return None
+        if out.shape != left.shape:
+            return None
+        panel_colors_left = set(np.unique(left).tolist()) - {0}
+        panel_colors_right = set(np.unique(right).tolist()) - {0}
+        shared = panel_colors_left & panel_colors_right
+        if len(shared) != 1:
+            return None
+        panel_color = int(list(shared)[0])
+        expected = np.where((left == panel_color) | (right == panel_color), 1, 0)
+        if not np.array_equal(expected, out):
+            return None
+        if result_params is None:
+            result_params = (div_col, panel_color)
+    return result_params
+
+
+def solve_or_two_panels(training_sets, test_input):
+    params = detect_or_two_panels(training_sets)
+    if params is None:
+        return None
+    div_col, panel_color = params
+    rows, cols = test_input.shape
+    if div_col >= cols:
+        return None
+    left = test_input[:, :div_col]
+    right = test_input[:, div_col + 1:]
+    if left.shape[1] == 0 or right.shape[1] == 0:
+        return None
+    result = np.where((left == panel_color) | (right == panel_color), 1, 0)
+    return result.astype(test_input.dtype)
+
+
+def detect_count_inside_rectangle(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        if out.shape != (3, 3):
+            return None
+        ones = np.argwhere(inp == 1)
+        if len(ones) == 0:
+            return None
+        r_min, c_min = int(ones[:, 0].min()), int(ones[:, 1].min())
+        r_max, c_max = int(ones[:, 0].max()), int(ones[:, 1].max())
+        if r_max <= r_min or c_max <= c_min:
+            return None
+        interior = inp[r_min + 1:r_max, c_min + 1:c_max]
+        non_bg = int(np.sum((interior != 0) & (interior != 1)))
+        colors = [int(v) for v in np.unique(inp) if v not in [0, 1]]
+        if not colors:
+            return None
+        color = colors[0]
+        expected = np.zeros((3, 3), dtype=int)
+        for k in range(min(non_bg, 9)):
+            expected[k // 3][k % 3] = color
+        if not np.array_equal(expected, out):
+            return None
+    return True
+
+
+def solve_count_inside_rectangle(training_sets, test_input):
+    if detect_count_inside_rectangle(training_sets) is None:
+        return None
+    ones = np.argwhere(test_input == 1)
+    if len(ones) == 0:
+        return None
+    r_min, c_min = int(ones[:, 0].min()), int(ones[:, 1].min())
+    r_max, c_max = int(ones[:, 0].max()), int(ones[:, 1].max())
+    if r_max <= r_min or c_max <= c_min:
+        return None
+    interior = test_input[r_min + 1:r_max, c_min + 1:c_max]
+    non_bg = int(np.sum((interior != 0) & (interior != 1)))
+    colors = [int(v) for v in np.unique(test_input) if v not in [0, 1]]
+    if not colors:
+        return None
+    color = colors[0]
+    result = np.zeros((3, 3), dtype=test_input.dtype)
+    for k in range(min(non_bg, 9)):
+        result[k // 3][k % 3] = color
+    return result
+
+
+def detect_panel_overlay(training_sets):
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        rows, cols = inp.shape
+        div_col = None
+        for c in range(cols):
+            if np.all(inp[:, c] == 5):
+                div_col = c
+                break
+        if div_col is None:
+            return None
+        left = inp[:, :div_col]
+        right = inp[:, div_col + 1:]
+        if left.shape != right.shape:
+            return None
+        if out.shape != left.shape:
+            return None
+        left_ones = left == 1
+        right_nonzero = right != 0
+        has_overlap = bool(np.any(left_ones & right_nonzero))
+        if has_overlap:
+            expected = left
+        else:
+            expected = np.where(left_ones, left, right)
+        if not np.array_equal(expected, out):
+            return None
+    return True
+
+
+def solve_panel_overlay(training_sets, test_input):
+    if detect_panel_overlay(training_sets) is None:
+        return None
+    rows, cols = test_input.shape
+    div_col = None
+    for c in range(cols):
+        if np.all(test_input[:, c] == 5):
+            div_col = c
+            break
+    if div_col is None:
+        return None
+    left = test_input[:, :div_col]
+    right = test_input[:, div_col + 1:]
+    if left.shape != right.shape:
+        return None
+    left_ones = left == 1
+    right_nonzero = right != 0
+    has_overlap = bool(np.any(left_ones & right_nonzero))
+    if has_overlap:
+        return left.copy().astype(test_input.dtype)
+    return np.where(left_ones, left, right).astype(test_input.dtype)
+
 def generate_object_programs(training_sets):
     programs = []
 
@@ -1577,9 +1792,6 @@ def fill_between(row):
 
     return row
 
-
-
-
 class ArcAgent:
     def __init__(self):
         """
@@ -1618,6 +1830,27 @@ class ArcAgent:
 
         test_input = arc_problem.test_set().get_input_data().data()
         grid = test_input.copy()
+
+        #Fast path: if both colors are same/combined make blank 
+        # if blank, combined, make color pink
+        xor_result = solve_xor_two_halves(training_sets, test_input)
+        if xor_result is not None:
+            return [xor_result]
+        #Fast path: if pixel on both on sides is blue or pixel on either side is blue, output blue
+        #if pixel is black on both sides, output black
+        or_result = solve_or_two_panels(training_sets, test_input)
+        if or_result is not None:
+            return [or_result]
+        #Fast path: pasting all colored pixels that aren't black inside of a 3x3 grid
+        count_result = solve_count_inside_rectangle(training_sets, test_input)
+        if count_result is not None:
+            return [count_result]
+        #Fast path: if both sides fit together like puzzle pieces, then fit it together
+        # if not, return only the left side
+        overlay_result = solve_panel_overlay(training_sets, test_input)
+        if overlay_result is not None:
+            return [overlay_result]
+
 
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))

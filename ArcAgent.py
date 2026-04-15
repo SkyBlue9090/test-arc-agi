@@ -1875,7 +1875,7 @@ class ArcAgent:
         if detect_column_staircase(training_sets):
             ref_out = training_sets[0].get_output_data().data()
             ref_in = training_sets[0].get_input_data().data()
-            rows, cols = ref_out.shape
+            rows, cols = ref_out.shape 
             result = np.zeros((rows, cols), dtype=test_input.dtype)
             for r in range(rows):
                 ref_nonzero = [c for c in range(ref_in.shape[1]) if ref_in[r, c] != 0] if r < ref_in.shape[0] else []
@@ -1884,7 +1884,8 @@ class ArcAgent:
                 if r < test_input.shape[0]:
                     test_nonzero_cols = [c for c in range(test_input.shape[1]) if test_input[r, c] != 0]
                     for i, c in enumerate(test_nonzero_cols[:out_count]):
-                        result[r, c] = test_input[r, c]
+                        if c < result.shape[1] and r < result.shape[0]:
+                            result[r, c] = test_input[r, c] #makes sure to only write to result if index is valid
             return [result]
 
         # Fast path: minority pixel draws line upward

@@ -3022,6 +3022,12 @@ class ArcAgent:
         line_path_map_result = solve_path_value_mapping(training_sets, test_input)
         if line_path_map_result is not None:
             return [line_path_map_result]
+        # Fast path: connect mutual plus endpoints with lines
+        # if detect_plus_mutual_connections(training_sets):
+        #     plus_result = solve_plus_mutual_connections(training_sets, test_input)
+        #     if plus_result is not None:
+        #         return [plus_result]
+        
         #remap_result isn't the issue
         # remap_result = solve_color_remap(training_sets, test_input)
         # if remap_result is not None:
@@ -3046,11 +3052,7 @@ class ArcAgent:
         # reflect_result = solve_reflect_into_cells(training_sets, test_input)
         # if reflect_result is not None:
         #     return [reflect_result]
-        # Fast path: connect mutual plus endpoints with lines
-        if detect_plus_mutual_connections(training_sets):
-            plus_result = solve_plus_mutual_connections(training_sets, test_input)
-            if plus_result is not None:
-                return [plus_result]
+        
         
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))

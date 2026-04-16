@@ -2246,144 +2246,178 @@ def solve_fill_loops_with_border(training_sets, test_input):
     
     return border_result
 #solves problems that involve gravity:(blocks in air must fall down and fit in spaces)
-def detect_gravity_drop(training_sets):
-    """Detect if objects 'fall' to the bottom row of the grid."""
+def detect_gravity_compact(training_sets):
+    learned_floor_colors = []
+    learned_floor_rows = []
+
     for arcset in training_sets:
         inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
+
         if inp.shape != out.shape:
             return None
-        
-        # Check: there's a floor row (e.g., row of 5s at the bottom)
-        # Objects above the floor should appear on top of the floor in output
-        rows, cols = inp.shape
-        # Look for a horizontal divider line
+
+        rows, cols = out.shape
+
+        # --- Detect floor row (solid color row) ---
         floor_row = None
-        for r in range(rows-1, -1, -1):
-            if np.any(inp[r] != 0) and len(np.unique(inp[r][inp[r] != 0])) == 1:
+        floor_color = None
+        for r in range(rows - 1, -1, -1):
+            row = out[r]
+            if np.all(row == row[0]) and row[0] != 0:
                 floor_row = r
+                floor_color = int(row[0])
                 break
+
         if floor_row is None:
             return None
-    return True
- 
-def solve_gravity_drop(training_sets, test_input):
-    """
-    Drop objects to the bottom.
-    Looking at 67c52801's correct output:
-    The 5s form a floor. Objects (2x2 blocks of different colors) drop to sit on top of the floor,
-    arranged by size (largest gets most floor space).
-    
-    Correct answer:
-    Row 4: [0 6 0 1 1 0 2 2 2 2 0]
-    Row 5: [5 6 5 1 1 5 2 2 2 2 5]
-    Row 6: [5 5 5 5 5 5 5 5 5 5 5]
-    
-    So: objects are placed at the bottom, with the floor row below them.
-    Sorted by... size? Smallest left, largest right?
-    Object 6: 2 pixels (2 rows x 1 col = 2)
-    Object 1: 4 pixels (2x2)
-    Object 2: 8 pixels (2x4 or 4x2)
-    
-    They're sorted ascending left to right by total pixel count.
-    """
-    if not detect_gravity_drop(training_sets):
+
+        learned_floor_rows.append(floor_row)
+        learned_floor_colors.append(floor_color)
+
+        # --- Validate compaction behavior ---
+        # Extract objects above floor in output
+        above = out[:floor_row]
+        visited = np.zeros_like(above, dtype=bool)
+
+        objects = []
+        for r in range(above.shape[0]):
+            for c in range(above.shape[1]):
+                if above[r, c] != 0 and above[r, c] != floor_color and not visited[r, c]:
+                    color = int(above[r, c])
+                    stack = [(r, c)]
+                    obj_pixels = []
+
+                    while stack:
+                        rr, cc = stack.pop()
+                        if not (0 <= rr < above.shape[0] and 0 <= cc < above.shape[1]):
+                            continue
+                        if visited[rr, cc] or above[rr, cc] != color:
+                            continue
+
+                        visited[rr, cc] = True
+                        obj_pixels.append((rr, cc))
+
+                        for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
+                            stack.append((rr+dr, cc+dc))
+
+                    if obj_pixels:
+                        objects.append(obj_pixels)
+
+        if not objects:
+            return None
+
+        # Check that objects are bottom-aligned and compacted
+        # i.e., no empty columns between them
+        occupied_cols = set()
+        for obj in objects:
+            for _, c in obj:
+                occupied_cols.add(c)
+
+        if len(occupied_cols) != (max(occupied_cols) - min(occupied_cols) + 1):
+            return None  # not compact → reject
+
+    # Ensure consistency
+    if len(set(learned_floor_colors)) != 1:
         return None
-    
+    if len(set(learned_floor_rows)) != 1:
+        return None
+
+    return {
+        "floor_color": learned_floor_colors[0],
+        "floor_row": learned_floor_rows[0],
+        "mode": "gravity_compact"
+    }
+
+
+def solve_gravity_drop(training_sets, test_input):
+    params = detect_gravity_compact(training_sets)
+    if params is None:
+        return None
+
+    floor_color = params["floor_color"]
     rows, cols = test_input.shape
-    
-    # Find floor row
+
+    # --- Find floor in test input ---
     floor_row = None
-    floor_color = None
-    for r in range(rows-1, -1, -1):
-        nonzero = test_input[r][test_input[r] != 0]
-        if len(nonzero) > 0 and len(np.unique(nonzero)) == 1:
-            # Check if it spans the whole row (or most of it)
-            if np.sum(test_input[r] != 0) >= cols // 2:
-                floor_row = r
-                floor_color = int(nonzero[0])
-                break
-    
+    for r in range(rows - 1, -1, -1):
+        row = test_input[r]
+        if np.all(row == row[0]) and row[0] != 0:
+            floor_row = r
+            break
+
     if floor_row is None:
         return None
-    
-    # Find objects above the floor
-    above = test_input[:floor_row].copy()
-    
-    from collections import defaultdict
-    # Find connected components above floor
+
+    # --- Extract objects above floor ---
+    above = test_input[:floor_row]
     visited = np.zeros_like(above, dtype=bool)
-    objects = []  # (color, pixels, width, height)
-    
+
+    objects = []
+
     for r in range(above.shape[0]):
         for c in range(above.shape[1]):
             if above[r, c] != 0 and above[r, c] != floor_color and not visited[r, c]:
                 color = int(above[r, c])
-                # BFS
                 stack = [(r, c)]
                 obj_pixels = []
+
                 while stack:
                     rr, cc = stack.pop()
                     if not (0 <= rr < above.shape[0] and 0 <= cc < above.shape[1]):
                         continue
                     if visited[rr, cc] or above[rr, cc] != color:
                         continue
+
                     visited[rr, cc] = True
                     obj_pixels.append((rr, cc))
+
                     for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
                         stack.append((rr+dr, cc+dc))
-                
+
                 if obj_pixels:
-                    obj_rows = [p[0] for p in obj_pixels]
-                    obj_cols = [p[1] for p in obj_pixels]
-                    h = max(obj_rows) - min(obj_rows) + 1
-                    w = max(obj_cols) - min(obj_cols) + 1
-                    objects.append((color, len(obj_pixels), w, h, obj_pixels))
-    
+                    objects.append((color, obj_pixels))
+
     if not objects:
         return None
-    
-    # Sort by pixel count ascending
-    objects.sort(key=lambda x: x[1])
-    
+
+    # --- Sort by leftmost column (preserve spatial order) ---
+    objects.sort(key=lambda x: min(c for _, c in x[1]))
+
     result = np.zeros_like(test_input)
-    
-    # Place floor
     result[floor_row] = test_input[floor_row]
-    
-    # Also copy the "5" separators in the floor row (they appear as pillars in the correct answer)
-    # Actually looking at correct output, the 5s in the floor row extend slightly up as pillars
-    # Let's look at the floor structure from input
-    
-    # Place objects bottom-aligned above the floor, from left to right by size
-    # Find the "gaps" in the floor row (non-floor-color positions that are still 0)
-    floor = test_input[floor_row]
-    floor_gaps = []  # track available columns
-    
-    # Actually, let's just stack them side by side above the floor
-    # Each object occupies its bounding box width
+
     current_col = 0
-    for color, n_pixels, w, h, obj_pixels in objects:
-        # Place this object above floor_row, right-aligned within its width
-        place_row = floor_row - h
-        for pix_r, pix_c in obj_pixels:
-            obj_rows = [p[0] for p in obj_pixels]
-            obj_cols = [p[1] for p in obj_pixels]
-            rmin = min(obj_rows)
-            cmin = min(obj_cols)
-            new_r = place_row + (pix_r - rmin)
-            new_c = current_col + (pix_c - cmin)
+
+    # --- Place objects compactly ---
+    # Compute bounding box
+    min_r = min(r for r, _ in obj_pixels)
+    max_r = max(r for r, _ in obj_pixels)
+    min_c = min(c for _, c in obj_pixels)
+    max_c = max(c for _, c in obj_pixels)
+
+    height = max_r - min_r + 1
+    pixel_count = len(obj_pixels)
+
+    # Reconstruct as solid rectangle
+    width = pixel_count // height
+
+    for dr in range(height):
+        for dc in range(width):
+            new_r = (floor_row - height) + dr
+            new_c = current_col + dc
+
             if 0 <= new_r < rows and 0 <= new_c < cols:
                 result[new_r, new_c] = color
-        current_col += w
-    
-    # Also preserve any pillars/separators in the original floor area
-    for r in range(floor_row, rows):
-        for c in range(cols):
-            if test_input[r, c] != 0:
-                result[r, c] = test_input[r, c]
-    
+        current_col += width  # tight packing
+
+    # --- Fill gaps above floor using floor color ---
+    for c in range(cols):
+        if result[floor_row - 1, c] == 0 and result[floor_row, c] != 0:
+            result[floor_row - 1, c] = floor_color
+
     return result
+
 #detects a grid of cells where a part of a pattern is missing, then finds that pattern by reflecting what's opposite to it.
 def detect_reflect_into_cells(training_sets):
     """
@@ -2627,6 +2661,163 @@ def solve_color_remap(training_sets, test_input):
         result[test_input == old_color] = new_color
     return result
 
+def detect_plus_mutual_connections(training_sets):
+
+    for arcset in training_sets:
+        train_input = arcset.get_input_data().data()
+        train_output = arcset.get_output_data().data()
+
+        pred = solve_plus_mutual_connections(training_sets, train_input)
+
+        # If solver fails or mismatch → detector fails
+        if pred is None or not np.array_equal(pred, train_output):
+            return False
+
+    return True
+
+def solve_plus_mutual_connections(training_sets, test_input):
+
+    grid = test_input.copy()
+    new_grid = grid.copy()
+    h, w = grid.shape
+
+    dirs = {
+        "up": (-1, 0),
+        "down": (1, 0),
+        "left": (0, -1),
+        "right": (0, 1)
+    }
+
+    opposite = {
+        "up": "down",
+        "down": "up",
+        "left": "right",
+        "right": "left"
+    }
+
+    # -------------------------
+    # Step 1: find endpoints
+    # -------------------------
+    endpoints = []
+    for r in range(h):
+        for c in range(w):
+            color = grid[r, c]
+            if color == 0:
+                continue
+
+            neighbors = []
+            for dname, (dr, dc) in dirs.items():
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < h and 0 <= nc < w and grid[nr, nc] == color:
+                    neighbors.append(dname)
+
+            if len(neighbors) == 1:
+                endpoints.append((r, c, color, neighbors[0]))
+
+    # -------------------------
+    # Step 2: group pluses
+    # -------------------------
+    visited = set()
+    pluses = []
+
+    for ep in endpoints:
+        if ep in visited:
+            continue
+
+        stack = [ep]
+        group = []
+
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            group.append(cur)
+
+            r, c, color, _ = cur
+
+            for other in endpoints:
+                if other in visited:
+                    continue
+                r2, c2, color2, _ = other
+
+                if color == color2 and abs(r - r2) + abs(c - c2) == 1:
+                    stack.append(other)
+
+        if len(group) == 4:
+            pluses.append(group)
+
+    if len(pluses) < 2:
+        return None
+
+    # -------------------------
+    # Step 3: build arms
+    # -------------------------
+    plus_objs = []
+    for group in pluses:
+        arms = {}
+        for r, c, color, direction in group:
+            arms[direction] = (r, c)
+        plus_objs.append(arms)
+
+    # -------------------------
+    # Step 4: find connections (FINAL FIX)
+    # -------------------------
+    connections = []
+
+    for i, p1 in enumerate(plus_objs):
+        for dir1, (r1, c1) in p1.items():
+
+            for j, p2 in enumerate(plus_objs):
+                if i == j:
+                    continue
+
+                opp_dir = opposite[dir1]
+
+                if opp_dir not in p2:
+                    continue
+
+                r2, c2 = p2[opp_dir]
+
+                # Case 1: horizontal alignment
+                if r1 == r2:
+                    blocked = False
+                    for c in range(min(c1, c2) + 1, max(c1, c2)):
+                        if grid[r1, c] != 0:
+                            blocked = True
+                            break
+                    if not blocked:
+                        connections.append(((r1, c1), (r2, c2)))
+
+                # Case 2: vertical alignment
+                elif c1 == c2:
+                    blocked = False
+                    for r in range(min(r1, r2) + 1, max(r1, r2)):
+                        if grid[r, c1] != 0:
+                            blocked = True
+                            break
+                    if not blocked:
+                        connections.append(((r1, c1), (r2, c2)))
+
+    # -------------------------
+    # Step 5: pick line color
+    # -------------------------
+    used = set(grid.flatten())
+    line_color = next((c for c in range(1, 10) if c not in used), 1)
+
+    # -------------------------
+    # Step 6: draw lines
+    # -------------------------
+    for (r1, c1), (r2, c2) in connections:
+        if r1 == r2:
+            for c in range(min(c1, c2) + 1, max(c1, c2)):
+                new_grid[r1, c] = line_color
+        elif c1 == c2:
+            for r in range(min(r1, r2) + 1, max(r1, r2)):
+                new_grid[r, c1] = line_color
+
+    return new_grid
+
 def generate_object_programs(training_sets):
     programs = []
 
@@ -2827,7 +3018,7 @@ class ArcAgent:
         tile_result = solve_tile_3x3(training_sets, test_input)
         if tile_result is not None:
             return [tile_result]
-        
+        #Fast path: use value based mapping to create line between 2 marked points
         line_path_map_result = solve_path_value_mapping(training_sets, test_input)
         if line_path_map_result is not None:
             return [line_path_map_result]
@@ -2852,9 +3043,14 @@ class ArcAgent:
         # if gravity_result is not None:
         #     return [gravity_result]
         # reflect_result doesn't create issues
-        reflect_result = solve_reflect_into_cells(training_sets, test_input)
-        if reflect_result is not None:
-            return [reflect_result]
+        # reflect_result = solve_reflect_into_cells(training_sets, test_input)
+        # if reflect_result is not None:
+        #     return [reflect_result]
+        # Fast path: connect mutual plus endpoints with lines
+        if detect_plus_mutual_connections(training_sets):
+            plus_result = solve_plus_mutual_connections(training_sets, test_input)
+            if plus_result is not None:
+                return [plus_result]
         
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))

@@ -2476,75 +2476,96 @@ def solve_reflect_into_cells(training_sets, test_input):
                 set_cell_content(ri + 1, ci, reflected)
     
     return result
+
 # solves problems for drawing a line between markers at the edges of a grid
-def detect_draw_diagonal_between_markers(training_sets):
-    """Detect: two marker pixels exist, draw a diagonal line of new color between them."""
+def learn_path_mapping(training_sets):
+    mapping = {}
+
     for arcset in training_sets:
         inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
-        if inp.shape != out.shape:
-            return None
-        # Find the two marker pixels (rarest color in input, or specific color like 2)
-        in_colors = [(int(v), int(c)) for v, c in zip(*np.unique(inp, return_counts=True)) if v != 0]
-        if not in_colors:
-            return None
-        # Find color 2 specifically (from the output data)
-        marker_color = 2
-        markers = list(zip(*np.where(inp == marker_color)))
+
+        markers = list(zip(*np.where(inp == 2)))
         if len(markers) != 2:
             return None
-        # Find new color in output
-        in_color_set = set(int(v) for v in np.unique(inp))
-        out_color_set = set(int(v) for v in np.unique(out))
-        new_colors = out_color_set - in_color_set
-        if len(new_colors) != 1:
-            return None
-    return True
- 
-def solve_draw_diagonal_between_markers(training_sets, test_input):
-    if not detect_draw_diagonal_between_markers(training_sets):
+
+        (r1, c1), (r2, c2) = markers
+
+        # Bresenham path (same as before)
+        dr = abs(r2 - r1)
+        dc = abs(c2 - c1)
+        sr = 1 if r2 > r1 else -1
+        sc = 1 if c2 > c1 else -1
+
+        r, c = r1, c1
+        err = dr - dc
+
+        while True:
+            in_val = int(inp[r, c])
+            out_val = int(out[r, c])
+
+            # Learn mapping
+            if in_val in mapping:
+                if mapping[in_val] != out_val:
+                    return None  # inconsistent rule → reject
+            else:
+                mapping[in_val] = out_val
+
+            if r == r2 and c == c2:
+                break
+
+            e2 = 2 * err
+            if e2 > -dc:
+                err -= dc
+                r += sr
+            if e2 < dr:
+                err += dr
+                c += sc
+
+    return mapping
+
+def detect_path_value_mapping(training_sets):
+    mapping = learn_path_mapping(training_sets)
+    if mapping is None:
         return None
-    
-    # Find new color from training
-    new_color = None
-    for arcset in training_sets:
-        inp = arcset.get_input_data().data()
-        out = arcset.get_output_data().data()
-        in_color_set = set(int(v) for v in np.unique(inp))
-        out_color_set = set(int(v) for v in np.unique(out))
-        nc = out_color_set - in_color_set
-        if nc:
-            new_color = list(nc)[0]
-            break
-    
-    if new_color is None:
+
+    # Optional: ensure at least one value actually changes
+    if all(k == v for k, v in mapping.items()):
         return None
-    
-    marker_color = 2
-    markers = list(zip(*np.where(test_input == marker_color)))
+
+    return mapping
+
+def solve_path_value_mapping(training_sets, test_input):
+    mapping = detect_path_value_mapping(training_sets)
+    if mapping is None:
+        return None
+
+    result = test_input.copy()
+
+    markers = list(zip(*np.where(test_input == 2)))
     if len(markers) != 2:
         return None
-    
+
     (r1, c1), (r2, c2) = markers
-    result = test_input.copy()
-    
-    # Draw line from (r1,c1) to (r2,c2)
-    rows, cols = test_input.shape
-    
-    # Use Bresenham's line algorithm
+
+    # Bresenham again
     dr = abs(r2 - r1)
     dc = abs(c2 - c1)
     sr = 1 if r2 > r1 else -1
     sc = 1 if c2 > c1 else -1
-    
+
     r, c = r1, c1
     err = dr - dc
-    
+
     while True:
-        if test_input[r, c] == 0:
-            result[r, c] = new_color
+        val = int(test_input[r, c])
+
+        if val in mapping:
+            result[r, c] = mapping[val]
+
         if r == r2 and c == c2:
             break
+
         e2 = 2 * err
         if e2 > -dc:
             err -= dc
@@ -2552,7 +2573,7 @@ def solve_draw_diagonal_between_markers(training_sets, test_input):
         if e2 < dr:
             err += dr
             c += sc
-    
+
     return result
 
 #stricter version of detect_color_mapping that accounts for background color 1 border case
@@ -2801,39 +2822,40 @@ class ArcAgent:
         overlay_result = solve_panel_overlay(training_sets, test_input)
         if overlay_result is not None:
             return [overlay_result]
-        
+        #Fast path: learns exactly which rotation/reflection goes in each tile position from training, 
+        # then applies the same pattern to test
         tile_result = solve_tile_3x3(training_sets, test_input)
         if tile_result is not None:
             return [tile_result]
- 
-        remap_result = solve_color_remap(training_sets, test_input)
-        if remap_result is not None:
-            return [remap_result]
- 
-        diag_result = solve_connect_pixels_diagonal(training_sets, test_input)
-        if diag_result is not None:
-            return [diag_result]
-    
-        staircase_result = solve_count_colors_staircase(training_sets, test_input)
-        if staircase_result is not None:
-            return [staircase_result]
-    
-        fill_loops_result = solve_fill_loops(training_sets, test_input)
-        if fill_loops_result is not None:
-            return [fill_loops_result, solve_fill_loops_with_border(training_sets, test_input)]
-    
-        gravity_result = solve_gravity_drop(training_sets, test_input)
-        if gravity_result is not None:
-            return [gravity_result]
-    
+        
+        line_path_map_result = solve_path_value_mapping(training_sets, test_input)
+        if line_path_map_result is not None:
+            return [line_path_map_result]
+        #remap_result isn't the issue
+        # remap_result = solve_color_remap(training_sets, test_input)
+        # if remap_result is not None:
+        #    return [remap_result]
+        #diag_result isn't the issue
+        # diag_result = solve_connect_pixels_diagonal(training_sets, test_input)
+        # if diag_result is not None:
+        #     return [diag_result]
+        #staircase_result isn't the issue
+        # staircase_result = solve_count_colors_staircase(training_sets, test_input)
+        # if staircase_result is not None:
+        #     return [staircase_result]
+        #causes issue for milestone b, goes down from 9/16 to 8/16
+        # fill_loops_result = solve_fill_loops(training_sets, test_input)
+        # if fill_loops_result is not None:
+        #     return [fill_loops_result, solve_fill_loops_with_border(training_sets, test_input)]
+        #9/16 to 8/16 for milestone B, reduces from 7/16 to 6/16 for milestone B(this is the issue?)
+        # gravity_result = solve_gravity_drop(training_sets, test_input)
+        # if gravity_result is not None:
+        #     return [gravity_result]
+        # reflect_result doesn't create issues
         reflect_result = solve_reflect_into_cells(training_sets, test_input)
         if reflect_result is not None:
             return [reflect_result]
-    
-        diag_marker_result = solve_draw_diagonal_between_markers(training_sets, test_input)
-        if diag_marker_result is not None:
-            return [diag_marker_result]
-
+        
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

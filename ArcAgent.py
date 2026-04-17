@@ -1656,6 +1656,80 @@ def solve_panel_overlay(training_sets, test_input):
         return left.copy().astype(test_input.dtype)
     return np.where(left_ones, left, right).astype(test_input.dtype)
 
+
+def detect_panel_overlay_test(training_sets):
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        rows, cols = inp.shape
+
+        # Find divider column (all 5s)
+        div_col = None
+        for c in range(cols):
+            if np.all(inp[:, c] == 5):
+                div_col = c
+                break
+        if div_col is None:
+            return None
+
+        left = inp[:, :div_col]
+        right = inp[:, div_col + 1:]
+
+        if left.shape != right.shape:
+            return None
+        if out.shape != left.shape:
+            return None
+
+        # FIX: general nonzero logic
+        overlap = (left != 0) & (right != 0)
+
+        if np.any(overlap):
+            expected = left
+        else:
+            expected = left.copy()
+            mask = (right != 0)
+            expected[mask] = right[mask]
+
+        if not np.array_equal(expected, out):
+            return None
+
+    return True
+
+def solve_panel_overlay_test(training_sets, test_input):
+    if detect_panel_overlay_test(training_sets) is None:
+        return None
+
+    rows, cols = test_input.shape
+
+    # Find divider
+    div_col = None
+    for c in range(cols):
+        if np.all(test_input[:, c] == 5):
+            div_col = c
+            break
+    if div_col is None:
+        return None
+
+    left = test_input[:, :div_col]
+    right = test_input[:, div_col + 1:]
+
+    if left.shape != right.shape:
+        return None
+
+    # 🔥 FIX: generalized overlap
+    overlap = (left != 0) & (right != 0)
+
+    if np.any(overlap):
+        return left.copy().astype(test_input.dtype)
+
+    out = left.copy()
+    mask = (right != 0)
+    out[mask] = right[mask]
+
+    return out.astype(test_input.dtype)
+
+
 #detect_tile_3x3 and solve_tile_3x3
 def detect_tile_3x3(training_sets):
     """Detect if output is a 3x3 tiling of the input with rotations."""
@@ -2883,6 +2957,154 @@ def solve_c1990cce(training_sets, test_input):
 
     return result
 
+def detect_diamond_lattice(training_sets):
+    """
+    Detect:
+    - Input: single row with exactly one nonzero pixel
+    - Output: square NxN
+    - Output contains:
+        * a diamond boundary (same color as input)
+        * a second color forming a periodic lattice inside
+    """
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        # --- shape checks ---
+        if inp.shape[0] != 1:
+            return None
+
+        row = inp[0]
+        nonzero = [(i, v) for i, v in enumerate(row) if v != 0]
+        if len(nonzero) != 1:
+            return None
+
+        N = len(row)
+        if out.shape != (N, N):
+            return None
+
+        c0, main_color = nonzero[0]
+
+        # --- verify diamond exists ---
+        for r in range(N):
+            for dc in (-r, r):
+                c = c0 + dc
+                if 0 <= c < N:
+                    if out[r, c] != main_color:
+                        return None
+
+        # --- verify there is a second color inside ---
+        colors = set(np.unique(out))
+        colors.discard(0)
+        colors.discard(main_color)
+
+        if len(colors) != 1:
+            return None
+
+    return True
+
+def learn_lattice_params(inp, out):
+    row = inp[0]
+    N = len(row)
+
+    c0 = next(i for i, v in enumerate(row) if v != 0)
+    main_color = row[c0]
+
+    # find inner color
+    colors = set(np.unique(out))
+    colors.discard(0)
+    colors.discard(main_color)
+    inner_color = list(colors)[0]
+
+    # collect points by row
+    points_by_row = {}
+    for r in range(N):
+        for c in range(N):
+            if out[r, c] == inner_color:
+                points_by_row.setdefault(r, []).append(c)
+
+    # try both orientations
+    for mode in ["c-r", "c+r"]:
+        for k in range(2, 10):
+            phase_by_row = {}
+
+            valid = True
+
+            for r, cols in points_by_row.items():
+                residues = set()
+
+                for c in cols:
+                    if mode == "c-r":
+                        val = (c - r) % k
+                    else:
+                        val = (c + r) % k
+                    residues.add(val)
+
+                if len(residues) != 1:
+                    valid = False
+                    break
+
+                phase_by_row[r] = list(residues)[0]
+
+            if valid:
+                return {
+                    "k": k,
+                    "mode": mode,
+                    "inner_color": inner_color,
+                    "phase_by_row": phase_by_row
+                }
+
+    return None
+
+def solve_diamond_lattice(training_sets, test_input):
+    if not detect_diamond_lattice(training_sets):
+        return None
+
+    arcset = training_sets[0]
+    inp = arcset.get_input_data().data()
+    out = arcset.get_output_data().data()
+
+    params = learn_lattice_params(inp, out)
+    if params is None:
+        return None
+
+    k = params["k"]
+    mode = params["mode"]
+    inner_color = params["inner_color"]
+    phase_by_row = params["phase_by_row"]
+
+    row = test_input[0]
+    N = len(row)
+
+    c0 = next(i for i, v in enumerate(row) if v != 0)
+    main_color = row[c0]
+
+    result = np.zeros((N, N), dtype=test_input.dtype)
+
+    for r in range(N):
+        for c in range(N):
+            dist = abs(c - c0)
+
+            # outer diamond
+            if dist == r:
+                result[r, c] = main_color
+
+            # inner region
+            elif dist < r:
+                if r not in phase_by_row:
+                    continue
+
+                if mode == "c-r":
+                    val = (c - r) % k
+                else:
+                    val = (c + r) % k
+
+                if val == phase_by_row[r]:
+                    result[r, c] = inner_color
+
+    return result
+
 def generate_object_programs(training_sets):
     programs = []
 
@@ -3074,10 +3296,14 @@ class ArcAgent:
         if count_result is not None:
             return [count_result]
         #Fast path: if both sides fit together like puzzle pieces, then fit it together
-        # if not, return only the left side
-        overlay_result = solve_panel_overlay(training_sets, test_input)
-        if overlay_result is not None:
-            return [overlay_result]
+        # if not, return only the left side (only works for training problem)
+        # overlay_result = solve_panel_overlay(training_sets, test_input)
+        # if overlay_result is not None:
+        #     return [overlay_result]
+        
+        overlay_test_result = solve_panel_overlay_test(training_sets, test_input)
+        if overlay_test_result is not None:
+            return [overlay_test_result]
         #Fast path: learns exactly which rotation/reflection goes in each tile position from training, 
         # then applies the same pattern to test
         tile_result = solve_tile_3x3(training_sets, test_input)
@@ -3092,7 +3318,11 @@ class ArcAgent:
         if result is not None:
             return [result]
         #Fast path: trying to solve c1990cce
-        result = solve_c1990cce(training_sets, test_input)
+        # result = solve_c1990cce(training_sets, test_input)
+        # if result is not None:
+        #     return [result]
+        #Fast path: trying to generalize c1990cce
+        result = solve_diamond_lattice(training_sets, test_input)
         if result is not None:
             return [result]
         #remap_result isn't the issue

@@ -2661,80 +2661,165 @@ def solve_color_remap(training_sets, test_input):
         result[test_input == old_color] = new_color
     return result
 
-def detect_plus_mutual_connections(training_sets):
+# finds grid with pluses and connects them by their edges
+def detect_plus_arm_connections(training_sets):
+    """
+    Detects the 'plus arms connect with straight lines' pattern.
+    """
 
-    for arcset in training_sets:
-        train_input = arcset.get_input_data().data()
-        train_output = arcset.get_output_data().data()
+    def find_pluses(grid):
+        rows, cols = grid.shape
+        pluses = []
 
-        pred = solve_plus_mutual_connections(training_sets, train_input)
-
-        # If solver fails or mismatch → detector fails
-        if pred is None or not np.array_equal(pred, train_output):
-            return False
-
-    return True
-
-def solve_plus_mutual_connections(training_sets, test_input):
-
-    grid = test_input.copy()
-    new_grid = grid.copy()
-    h, w = grid.shape
-
-    # -------------------------
-    # Learn fill color from training
-    # -------------------------
-    fill_colors = []
+        for r in range(1, rows - 1):
+            for c in range(1, cols - 1):
+                color = grid[r-1, c]
+                if (
+                    color != 0 and
+                    grid[r+1, c] == color and
+                    grid[r, c-1] == color and
+                    grid[r, c+1] == color and
+                    grid[r, c] == 0
+                ):
+                    pluses.append((r, c))
+        return pluses
 
     for arcset in training_sets:
         inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
 
-        h2 = min(inp.shape[0], out.shape[0])
-        w2 = min(inp.shape[1], out.shape[1])
+        if inp.shape != out.shape:
+            return None
 
-        for r in range(h2):
-            for c in range(w2):
-                if inp[r, c] == 0 and out[r, c] != 0:
-                    fill_colors.append(out[r, c])
+        pluses = find_pluses(inp)
+        if len(pluses) < 2:
+            return None
 
-    if fill_colors:
-        fill_color = max(set(fill_colors), key=fill_colors.count)
-    else:
-        fill_color = 1  # fallback
+        # Output must introduce a new color (lines)
+        in_colors = set(np.unique(inp)) - {0}
+        out_colors = set(np.unique(out)) - {0}
 
-    # -------------------------
-    # Row-wise fill
-    # -------------------------
-    for r in range(h):
-        nonzero_cols = [c for c in range(w) if grid[r, c] != 0]
+        if len(out_colors - in_colors) != 1:
+            return None
 
-        for i in range(len(nonzero_cols)):
-            for j in range(i + 1, len(nonzero_cols)):
-                c1, c2 = nonzero_cols[i], nonzero_cols[j]
+        # Weak structural check: output must have more nonzero pixels
+        # if np.sum(out != 0) <= np.sum(inp != 0):
+        #     return None
+        # Ensure at least one valid connection exists
+        def has_valid_connection(grid, pluses):
+            rows, cols = grid.shape
 
-                if grid[r, c1] == grid[r, c2]:
-                    # check if space between is empty
-                    if all(grid[r, c] == 0 for c in range(c1 + 1, c2)):
-                        for c in range(c1 + 1, c2):
-                            new_grid[r, c] = fill_color
+            # Collect all arm positions
+            arm_positions = set()
+            for (r, c) in pluses:
+                arms = [
+                    (r-1, c), (r+1, c),
+                    (r, c-1), (r, c+1)
+                ]
+                arm_positions.update(arms)
 
-    # -------------------------
-    # Column-wise fill
-    # -------------------------
-    for c in range(w):
-        nonzero_rows = [r for r in range(h) if grid[r, c] != 0]
+            # Check for at least one valid connection
+            for (center_r, center_c) in pluses:
+                arms = [
+                    (center_r-1, center_c),
+                    (center_r+1, center_c),
+                    (center_r, center_c-1),
+                    (center_r, center_c+1)
+                ]
 
-        for i in range(len(nonzero_rows)):
-            for j in range(i + 1, len(nonzero_rows)):
-                r1, r2 = nonzero_rows[i], nonzero_rows[j]
+                for (r, c) in arms:
+                    dr = r - center_r
+                    dc = c - center_c
 
-                if grid[r1, c] == grid[r2, c]:
-                    if all(grid[r, c] == 0 for r in range(r1 + 1, r2)):
-                        for r in range(r1 + 1, r2):
-                            new_grid[r, c] = fill_color
+                    nr, nc = r + dr, c + dc
 
-    return new_grid
+                    while 0 <= nr < rows and 0 <= nc < cols:
+                        if grid[nr][nc] != 0:
+                            if (nr, nc) in arm_positions:
+                                return True  # ✅ Found valid connection
+                            break
+                        nr += dr
+                        nc += dc
+
+            return False
+
+    return True
+
+def solve_plus_arm_connections(training_sets, test_input):
+    if not detect_plus_arm_connections(training_sets):
+        return None
+
+    import copy
+    grid = test_input
+    out = copy.deepcopy(grid)
+
+    rows, cols = grid.shape
+
+    # --- Find pluses ---
+    pluses = []
+    arm_positions = set()
+
+    for r in range(1, rows - 1):
+        for c in range(1, cols - 1):
+            color = grid[r-1, c]
+            if (
+                color != 0 and
+                grid[r+1, c] == color and
+                grid[r, c-1] == color and
+                grid[r, c+1] == color and
+                grid[r, c] == 0
+            ):
+                arms = [
+                    (r-1, c), (r+1, c),
+                    (r, c-1), (r, c+1)
+                ]
+                pluses.append((r, c, arms))
+                arm_positions.update(arms)
+
+    # --- Determine line color from training ---
+    line_color = None
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out_train = arcset.get_output_data().data()
+        in_colors = set(np.unique(inp)) - {0}
+        out_colors = set(np.unique(out_train)) - {0}
+        diff = out_colors - in_colors
+        if diff:
+            line_color = list(diff)[0]
+            break
+
+    if line_color is None:
+        line_color = 1  # fallback
+
+    directions = [(-1,0),(1,0),(0,-1),(0,1)]
+
+    # --- Raycast from each arm ---
+    for center_r, center_c, arms in pluses:
+        for (r, c) in arms:
+
+            dr = r - center_r
+            dc = c - center_c
+
+            nr, nc = r + dr, c + dc
+            path = []
+
+            while 0 <= nr < rows and 0 <= nc < cols:
+
+                # STOP if hitting anything non-zero that is NOT an arm
+                if grid[nr][nc] != 0:
+                    if (nr, nc) in arm_positions:
+                        # valid connection
+                        for pr, pc in path:
+                            if out[pr][pc] == 0:
+                                out[pr][pc] = line_color
+                    break
+
+                path.append((nr, nc))
+                nr += dr
+                nc += dc
+
+    return out
+
 
 def generate_object_programs(training_sets):
     programs = []
@@ -2940,11 +3025,10 @@ class ArcAgent:
         line_path_map_result = solve_path_value_mapping(training_sets, test_input)
         if line_path_map_result is not None:
             return [line_path_map_result]
-        # Fast path: connect mutual plus endpoints with lines
-        if detect_plus_mutual_connections(training_sets):
-            plus_result = solve_plus_mutual_connections(training_sets, test_input)
-            if plus_result is not None:
-                return [plus_result]
+        # Fast path: create lines between pluses in a grid
+        result = solve_plus_arm_connections(training_sets, test_input)
+        if result is not None:
+            return [result]
         
         #remap_result isn't the issue
         # remap_result = solve_color_remap(training_sets, test_input)

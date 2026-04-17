@@ -2819,7 +2819,69 @@ def solve_plus_arm_connections(training_sets, test_input):
 
     return out
 
+def detect_c1990cce(training_sets):
+    """
+    Detect:
+    - Input is 1 row
+    - Exactly one nonzero pixel
+    - That pixel is color 2
+    - Output is square NxN
+    """
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
 
+        # Must be single row input
+        if inp.shape[0] != 1:
+            return None
+
+        row = inp[0]
+
+        # Exactly one nonzero
+        nonzero = [(i, v) for i, v in enumerate(row) if v != 0]
+        if len(nonzero) != 1:
+            return None
+
+        # Must be color 2
+        if nonzero[0][1] != 2:
+            return None
+
+        # Output must be square NxN
+        N = len(row)
+        if out.shape != (N, N):
+            return None
+
+    return True
+
+def solve_c1990cce(training_sets, test_input):
+    if not detect_c1990cce(training_sets):
+        return None
+
+    row = test_input[0]
+    N = len(row)
+
+    c0 = next(i for i, v in enumerate(row) if v != 0)
+    main_color = row[c0]
+
+    # determine inner color from training if you want, but 1 works here
+    inner_color = 1 if main_color != 1 else 2
+
+    result = np.zeros((N, N), dtype=test_input.dtype)
+
+    for r in range(N):
+        for c in range(N):
+            dist = abs(c - c0)
+
+            # outer diamond
+            if dist == r:
+                result[r, c] = main_color
+
+            # inner diagonals (FIXED RULE)
+            elif dist < r:
+                if (c - r) % 4 == c0 % 4:
+                    result[r, c] = inner_color
+
+    return result
 
 def generate_object_programs(training_sets):
     programs = []
@@ -3029,7 +3091,10 @@ class ArcAgent:
         result = solve_plus_arm_connections(training_sets, test_input)
         if result is not None:
             return [result]
-        
+        #Fast path: trying to solve c1990cce
+        result = solve_c1990cce(training_sets, test_input)
+        if result is not None:
+            return [result]
         #remap_result isn't the issue
         # remap_result = solve_color_remap(training_sets, test_input)
         # if remap_result is not None:

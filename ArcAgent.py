@@ -2681,140 +2681,58 @@ def solve_plus_mutual_connections(training_sets, test_input):
     new_grid = grid.copy()
     h, w = grid.shape
 
-    dirs = {
-        "up": (-1, 0),
-        "down": (1, 0),
-        "left": (0, -1),
-        "right": (0, 1)
-    }
+    # -------------------------
+    # Learn fill color from training
+    # -------------------------
+    fill_colors = []
 
-    opposite = {
-        "up": "down",
-        "down": "up",
-        "left": "right",
-        "right": "left"
-    }
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        h2 = min(inp.shape[0], out.shape[0])
+        w2 = min(inp.shape[1], out.shape[1])
+
+        for r in range(h2):
+            for c in range(w2):
+                if inp[r, c] == 0 and out[r, c] != 0:
+                    fill_colors.append(out[r, c])
+
+    if fill_colors:
+        fill_color = max(set(fill_colors), key=fill_colors.count)
+    else:
+        fill_color = 1  # fallback
 
     # -------------------------
-    # Step 1: find endpoints
+    # Row-wise fill
     # -------------------------
-    endpoints = []
     for r in range(h):
-        for c in range(w):
-            color = grid[r, c]
-            if color == 0:
-                continue
+        nonzero_cols = [c for c in range(w) if grid[r, c] != 0]
 
-            neighbors = []
-            for dname, (dr, dc) in dirs.items():
-                nr, nc = r + dr, c + dc
-                if 0 <= nr < h and 0 <= nc < w and grid[nr, nc] == color:
-                    neighbors.append(dname)
+        for i in range(len(nonzero_cols)):
+            for j in range(i + 1, len(nonzero_cols)):
+                c1, c2 = nonzero_cols[i], nonzero_cols[j]
 
-            if len(neighbors) == 1:
-                endpoints.append((r, c, color, neighbors[0]))
+                if grid[r, c1] == grid[r, c2]:
+                    # check if space between is empty
+                    if all(grid[r, c] == 0 for c in range(c1 + 1, c2)):
+                        for c in range(c1 + 1, c2):
+                            new_grid[r, c] = fill_color
 
     # -------------------------
-    # Step 2: group pluses
+    # Column-wise fill
     # -------------------------
-    visited = set()
-    pluses = []
+    for c in range(w):
+        nonzero_rows = [r for r in range(h) if grid[r, c] != 0]
 
-    for ep in endpoints:
-        if ep in visited:
-            continue
+        for i in range(len(nonzero_rows)):
+            for j in range(i + 1, len(nonzero_rows)):
+                r1, r2 = nonzero_rows[i], nonzero_rows[j]
 
-        stack = [ep]
-        group = []
-
-        while stack:
-            cur = stack.pop()
-            if cur in visited:
-                continue
-            visited.add(cur)
-            group.append(cur)
-
-            r, c, color, _ = cur
-
-            for other in endpoints:
-                if other in visited:
-                    continue
-                r2, c2, color2, _ = other
-
-                if color == color2 and abs(r - r2) + abs(c - c2) == 1:
-                    stack.append(other)
-
-        if len(group) == 4:
-            pluses.append(group)
-
-    if len(pluses) < 2:
-        return None
-
-    # -------------------------
-    # Step 3: build arms
-    # -------------------------
-    plus_objs = []
-    for group in pluses:
-        arms = {}
-        for r, c, color, direction in group:
-            arms[direction] = (r, c)
-        plus_objs.append(arms)
-
-    # -------------------------
-    # Step 4: find connections (FINAL FIX)
-    # -------------------------
-    connections = []
-
-    for i, p1 in enumerate(plus_objs):
-        for dir1, (r1, c1) in p1.items():
-
-            for j, p2 in enumerate(plus_objs):
-                if i == j:
-                    continue
-
-                opp_dir = opposite[dir1]
-
-                if opp_dir not in p2:
-                    continue
-
-                r2, c2 = p2[opp_dir]
-
-                # Case 1: horizontal alignment
-                if r1 == r2:
-                    blocked = False
-                    for c in range(min(c1, c2) + 1, max(c1, c2)):
-                        if grid[r1, c] != 0:
-                            blocked = True
-                            break
-                    if not blocked:
-                        connections.append(((r1, c1), (r2, c2)))
-
-                # Case 2: vertical alignment
-                elif c1 == c2:
-                    blocked = False
-                    for r in range(min(r1, r2) + 1, max(r1, r2)):
-                        if grid[r, c1] != 0:
-                            blocked = True
-                            break
-                    if not blocked:
-                        connections.append(((r1, c1), (r2, c2)))
-
-    # -------------------------
-    # Step 5: pick line color
-    # -------------------------
-    used = set(grid.flatten())
-    line_color = next((c for c in range(1, 10) if c not in used), 1)
-
-    # -------------------------
-    # Step 6: draw lines
-    # -------------------------
-    for (r1, c1), (r2, c2) in connections:
-        if r1 == r2:
-            for c in range(min(c1, c2) + 1, max(c1, c2)):
-                new_grid[r1, c] = line_color
-        elif c1 == c2:
-            for r in range(min(r1, r2) + 1, max(r1, r2)):
-                new_grid[r, c1] = line_color
+                if grid[r1, c] == grid[r2, c]:
+                    if all(grid[r, c] == 0 for r in range(r1 + 1, r2)):
+                        for r in range(r1 + 1, r2):
+                            new_grid[r, c] = fill_color
 
     return new_grid
 
@@ -3023,10 +2941,10 @@ class ArcAgent:
         if line_path_map_result is not None:
             return [line_path_map_result]
         # Fast path: connect mutual plus endpoints with lines
-        # if detect_plus_mutual_connections(training_sets):
-        #     plus_result = solve_plus_mutual_connections(training_sets, test_input)
-        #     if plus_result is not None:
-        #         return [plus_result]
+        if detect_plus_mutual_connections(training_sets):
+            plus_result = solve_plus_mutual_connections(training_sets, test_input)
+            if plus_result is not None:
+                return [plus_result]
         
         #remap_result isn't the issue
         # remap_result = solve_color_remap(training_sets, test_input)

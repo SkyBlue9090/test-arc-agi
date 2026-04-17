@@ -1662,26 +1662,23 @@ def detect_panel_overlay_test(training_sets):
     for arcset in training_sets:
         inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
-        rows, cols = inp.shape
 
-        # Find divider column (all 5s)
-        div_col = None
-        for c in range(cols):
-            if np.all(inp[:, c] == 5):
-                div_col = c
-                break
-        if div_col is None:
+        h, w = inp.shape
+
+        # MUST be odd width
+        if w % 2 == 0:
             return None
 
-        left = inp[:, :div_col]
-        right = inp[:, div_col + 1:]
+        mid = w // 2
+
+        left = inp[:, :mid]
+        right = inp[:, mid + 1:]
 
         if left.shape != right.shape:
             return None
         if out.shape != left.shape:
             return None
 
-        # FIX: general nonzero logic
         overlap = (left != 0) & (right != 0)
 
         if np.any(overlap):
@@ -1700,24 +1697,19 @@ def solve_panel_overlay_test(training_sets, test_input):
     if detect_panel_overlay_test(training_sets) is None:
         return None
 
-    rows, cols = test_input.shape
+    h, w = test_input.shape
 
-    # Find divider
-    div_col = None
-    for c in range(cols):
-        if np.all(test_input[:, c] == 5):
-            div_col = c
-            break
-    if div_col is None:
+    if w % 2 == 0:
         return None
 
-    left = test_input[:, :div_col]
-    right = test_input[:, div_col + 1:]
+    mid = w // 2
+
+    left = test_input[:, :mid]
+    right = test_input[:, mid + 1:]
 
     if left.shape != right.shape:
         return None
 
-    # 🔥 FIX: generalized overlap
     overlap = (left != 0) & (right != 0)
 
     if np.any(overlap):

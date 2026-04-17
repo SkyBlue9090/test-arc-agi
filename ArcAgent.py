@@ -2736,8 +2736,7 @@ def detect_plus_arm_connections(training_sets):
                     while 0 <= nr < rows and 0 <= nc < cols:
                         if grid[nr][nc] != 0:
                             if (nr, nc) in arm_positions:
-                                return True  # ✅ Found valid connection
-                            break
+                                return True  
                         nr += dr
                         nc += dc
 
@@ -2819,6 +2818,7 @@ def solve_plus_arm_connections(training_sets, test_input):
                 nc += dc
 
     return out
+
 
 
 def generate_object_programs(training_sets):

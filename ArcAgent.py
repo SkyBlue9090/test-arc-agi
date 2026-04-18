@@ -1603,60 +1603,6 @@ def solve_count_inside_rectangle(training_sets, test_input):
     return result
 
 
-def detect_panel_overlay(training_sets):
-
-    for arcset in training_sets:
-        inp = arcset.get_input_data().data()
-        out = arcset.get_output_data().data()
-        rows, cols = inp.shape
-        div_col = None
-        for c in range(cols):
-            if np.all(inp[:, c] == 5):
-                div_col = c
-                break
-        if div_col is None:
-            return None
-        left = inp[:, :div_col]
-        right = inp[:, div_col + 1:]
-        if left.shape != right.shape:
-            return None
-        if out.shape != left.shape:
-            return None
-        left_ones = left == 1
-        right_nonzero = right != 0
-        has_overlap = bool(np.any(left_ones & right_nonzero))
-        if has_overlap:
-            expected = left
-        else:
-            expected = np.where(left_ones, left, right)
-        if not np.array_equal(expected, out):
-            return None
-    return True
-
-
-def solve_panel_overlay(training_sets, test_input):
-    if detect_panel_overlay(training_sets) is None:
-        return None
-    rows, cols = test_input.shape
-    div_col = None
-    for c in range(cols):
-        if np.all(test_input[:, c] == 5):
-            div_col = c
-            break
-    if div_col is None:
-        return None
-    left = test_input[:, :div_col]
-    right = test_input[:, div_col + 1:]
-    if left.shape != right.shape:
-        return None
-    left_ones = left == 1
-    right_nonzero = right != 0
-    has_overlap = bool(np.any(left_ones & right_nonzero))
-    if has_overlap:
-        return left.copy().astype(test_input.dtype)
-    return np.where(left_ones, left, right).astype(test_input.dtype)
-
-
 def detect_panel_overlay_test(training_sets):
 
     for arcset in training_sets:
@@ -2311,6 +2257,7 @@ def solve_fill_loops_with_border(training_sets, test_input):
                     border_result[r, c] = border_color
     
     return border_result
+
 #solves problems that involve gravity:(blocks in air must fall down and fit in spaces)
 def detect_gravity_compact(training_sets):
     learned_floor_colors = []
@@ -2885,214 +2832,70 @@ def solve_plus_arm_connections(training_sets, test_input):
 
     return out
 
-def detect_c1990cce(training_sets):
-    """
-    Detect:
-    - Input is 1 row
-    - Exactly one nonzero pixel
-    - That pixel is color 2
-    - Output is square NxN
-    """
+def detect_diamond_parity(training_sets):
     for arcset in training_sets:
         inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
 
-        # Must be single row input
+        # must be single row
         if inp.shape[0] != 1:
             return None
 
         row = inp[0]
 
-        # Exactly one nonzero
-        nonzero = [(i, v) for i, v in enumerate(row) if v != 0]
+        # exactly one nonzero
+        nonzero = [v for v in row if v != 0]
         if len(nonzero) != 1:
             return None
 
-        # Must be color 2
-        if nonzero[0][1] != 2:
-            return None
-
-        # Output must be square NxN
+        # output must be square
         N = len(row)
         if out.shape != (N, N):
             return None
 
     return True
 
-def solve_c1990cce(training_sets, test_input):
-    if not detect_c1990cce(training_sets):
+def solve_diamond_parity(training_sets, test_input):
+    if not detect_diamond_parity(training_sets):
+        return None
+
+    if test_input.shape[0] != 1:
         return None
 
     row = test_input[0]
     N = len(row)
 
-    c0 = next(i for i, v in enumerate(row) if v != 0)
+    nonzero_positions = [i for i, v in enumerate(row) if v != 0]
+    if len(nonzero_positions) != 1:
+        return None
+
+    c0 = nonzero_positions[0]
     main_color = row[c0]
 
-    # determine inner color from training if you want, but 1 works here
-    inner_color = 1 if main_color != 1 else 2
+    # infer inner color
+    arcset = training_sets[0]
+    out = arcset.get_output_data().data()
 
-    result = np.zeros((N, N), dtype=test_input.dtype)
-
-    for r in range(N):
-        for c in range(N):
-            dist = abs(c - c0)
-
-            # outer diamond
-            if dist == r:
-                result[r, c] = main_color
-
-            # inner diagonals (FIXED RULE)
-            elif dist < r:
-                if (c - r) % 4 == c0 % 4:
-                    result[r, c] = inner_color
-
-    return result
-
-def detect_diamond_lattice(training_sets):
-    """
-    Detect:
-    - Input: single row with exactly one nonzero pixel
-    - Output: square NxN
-    - Output contains:
-        * a diamond boundary (same color as input)
-        * a second color forming a periodic lattice inside
-    """
-
-    for arcset in training_sets:
-        inp = arcset.get_input_data().data()
-        out = arcset.get_output_data().data()
-
-        # --- shape checks ---
-        if inp.shape[0] != 1:
-            return None
-
-        row = inp[0]
-        nonzero = [(i, v) for i, v in enumerate(row) if v != 0]
-        if len(nonzero) != 1:
-            return None
-
-        N = len(row)
-        if out.shape != (N, N):
-            return None
-
-        c0, main_color = nonzero[0]
-
-        # --- verify diamond exists ---
-        for r in range(N):
-            for dc in (-r, r):
-                c = c0 + dc
-                if 0 <= c < N:
-                    if out[r, c] != main_color:
-                        return None
-
-        # --- verify there is a second color inside ---
-        colors = set(np.unique(out))
-        colors.discard(0)
-        colors.discard(main_color)
-
-        if len(colors) != 1:
-            return None
-
-    return True
-
-def learn_lattice_params(inp, out):
-    row = inp[0]
-    N = len(row)
-
-    c0 = next(i for i, v in enumerate(row) if v != 0)
-    main_color = row[c0]
-
-    # find inner color
     colors = set(np.unique(out))
     colors.discard(0)
     colors.discard(main_color)
+
+    if not colors:
+        return None
+
     inner_color = list(colors)[0]
-
-    # collect points by row
-    points_by_row = {}
-    for r in range(N):
-        for c in range(N):
-            if out[r, c] == inner_color:
-                points_by_row.setdefault(r, []).append(c)
-
-    # try both orientations
-    for mode in ["c-r", "c+r"]:
-        for k in range(2, 10):
-            phase_by_row = {}
-
-            valid = True
-
-            for r, cols in points_by_row.items():
-                residues = set()
-
-                for c in cols:
-                    if mode == "c-r":
-                        val = (c - r) % k
-                    else:
-                        val = (c + r) % k
-                    residues.add(val)
-
-                if len(residues) != 1:
-                    valid = False
-                    break
-
-                phase_by_row[r] = list(residues)[0]
-
-            if valid:
-                return {
-                    "k": k,
-                    "mode": mode,
-                    "inner_color": inner_color,
-                    "phase_by_row": phase_by_row
-                }
-
-    return None
-
-def solve_diamond_lattice(training_sets, test_input):
-    if not detect_diamond_lattice(training_sets):
-        return None
-
-    arcset = training_sets[0]
-    inp = arcset.get_input_data().data()
-    out = arcset.get_output_data().data()
-
-    params = learn_lattice_params(inp, out)
-    if params is None:
-        return None
-
-    k = params["k"]
-    mode = params["mode"]
-    inner_color = params["inner_color"]
-    phase_by_row = params["phase_by_row"]
-
-    row = test_input[0]
-    N = len(row)
-
-    c0 = next(i for i, v in enumerate(row) if v != 0)
-    main_color = row[c0]
 
     result = np.zeros((N, N), dtype=test_input.dtype)
 
     for r in range(N):
         for c in range(N):
-            dist = abs(c - c0)
+            d = abs(c - c0)
 
-            # outer diamond
-            if dist == r:
+            if d == r:
                 result[r, c] = main_color
 
-            # inner region
-            elif dist < r:
-                if r not in phase_by_row:
-                    continue
-
-                if mode == "c-r":
-                    val = (c - r) % k
-                else:
-                    val = (c + r) % k
-
-                if val == phase_by_row[r]:
+            elif d < r:
+                if (r - d) % 2 == 0 and (c - r) % 4 == c0 % 4:
                     result[r, c] = inner_color
 
     return result
@@ -3288,11 +3091,7 @@ class ArcAgent:
         if count_result is not None:
             return [count_result]
         #Fast path: if both sides fit together like puzzle pieces, then fit it together
-        # if not, return only the left side (only works for training problem)
-        # overlay_result = solve_panel_overlay(training_sets, test_input)
-        # if overlay_result is not None:
-        #     return [overlay_result]
-        
+        # if not, return only the left side 
         overlay_test_result = solve_panel_overlay_test(training_sets, test_input)
         if overlay_test_result is not None:
             return [overlay_test_result]
@@ -3305,16 +3104,13 @@ class ArcAgent:
         line_path_map_result = solve_path_value_mapping(training_sets, test_input)
         if line_path_map_result is not None:
             return [line_path_map_result]
-        # Fast path: create lines between pluses in a grid
+        #Fast path: create lines between pluses in a grid
         result = solve_plus_arm_connections(training_sets, test_input)
         if result is not None:
             return [result]
-        #Fast path: trying to solve c1990cce
-        # result = solve_c1990cce(training_sets, test_input)
-        # if result is not None:
-        #     return [result]
-        #Fast path: trying to generalize c1990cce
-        result = solve_diamond_lattice(training_sets, test_input)
+        #Fast path:  Draw a diamond from the center, 
+        #then keep only interior points that satisfy a parity and directional modular constraint.
+        result = solve_diamond_parity(training_sets, test_input)
         if result is not None:
             return [result]
         #remap_result isn't the issue

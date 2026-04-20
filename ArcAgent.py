@@ -1011,7 +1011,6 @@ class TransformationLibrary:
     def compare_vertical_halves_xor_learned(grid: np.ndarray, train_pairs=None) -> np.ndarray:
         import itertools
         import numpy as np
-
         def apply_op(l, r, op_name):
             """Apply a binary operation between two binary masks and return a 0/3 grid."""
             if op_name == "xor":

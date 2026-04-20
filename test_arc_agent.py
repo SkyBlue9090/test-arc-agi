@@ -8,7 +8,7 @@ from ArcSet import ArcSet
 from ArcData import ArcData
 
 
-TRAINING_FOLDER = "training_d"
+TRAINING_FOLDER = "training"
 
 
 def load_arc_problem_from_json(filepath):

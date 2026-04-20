@@ -1762,7 +1762,6 @@ def solve_tile_3x3(training_sets, test_input):
     return result
 
 
-
 # solves problems for drawing a line between markers at the edges of a grid
 def learn_path_mapping(training_sets):
     mapping = {}
@@ -1771,9 +1770,24 @@ def learn_path_mapping(training_sets):
         inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
 
-        markers = list(zip(*np.where(inp == 2)))
-        if len(markers) != 2:
+        # --- Step 1: detect marker color dynamically ---
+        vals, counts = np.unique(inp, return_counts=True)
+        candidates = [v for v, c in zip(vals, counts) if c == 2 and v != 0]
+
+        if len(candidates) != 1:
             return None
+
+        marker_color = candidates[0]
+        markers = list(zip(*np.where(inp == marker_color)))
+        # --- Step 2: detect new color from output ---
+        in_colors = set(np.unique(inp))
+        out_colors = set(np.unique(out))
+
+        new_colors = list(out_colors - in_colors)
+        if len(new_colors) != 1:
+            return None
+
+        new_color = new_colors[0]
 
         (r1, c1), (r2, c2) = markers
 
@@ -1790,12 +1804,16 @@ def learn_path_mapping(training_sets):
             in_val = int(inp[r, c])
             out_val = int(out[r, c])
 
-            # Learn mapping
-            if in_val in mapping:
-                if mapping[in_val] != out_val:
-                    return None  # inconsistent rule → reject
+            # --- Step 3: enforce rule instead of memorizing ---
+            if in_val == marker_color:
+                expected = marker_color
+            elif in_val == 0:
+                expected = marker_color
             else:
-                mapping[in_val] = out_val
+                expected = new_color
+
+            if out_val != expected:
+                return None
 
             if r == r2 and c == c2:
                 break
@@ -1808,27 +1826,38 @@ def learn_path_mapping(training_sets):
                 err += dr
                 c += sc
 
-    return mapping
+    return {
+    "marker_color": marker_color,
+    "new_color": new_color
+}
 
 def detect_path_value_mapping(training_sets):
-    mapping = learn_path_mapping(training_sets)
-    if mapping is None:
-        return None
+    learned = None
 
-    # Optional: ensure at least one value actually changes
-    if all(k == v for k, v in mapping.items()):
-        return None
+    for arcset in training_sets:
+        rule = learn_path_mapping([arcset])
+        if rule is None:
+            return None
 
-    return mapping
+        if learned is None:
+            learned = rule
+        else:
+            if learned != rule:
+                return None
+
+    return learned
 
 def solve_path_value_mapping(training_sets, test_input):
-    mapping = detect_path_value_mapping(training_sets)
-    if mapping is None:
+    rule = detect_path_value_mapping(training_sets)
+    if rule is None:
         return None
+
+    marker_color = rule["marker_color"]
+    new_color = rule["new_color"]
 
     result = test_input.copy()
 
-    markers = list(zip(*np.where(test_input == 2)))
+    markers = list(zip(*np.where(test_input == marker_color)))
     if len(markers) != 2:
         return None
 
@@ -1846,8 +1875,10 @@ def solve_path_value_mapping(training_sets, test_input):
     while True:
         val = int(test_input[r, c])
 
-        if val in mapping:
-            result[r, c] = mapping[val]
+        if val == 0:
+            result[r, c] = marker_color
+        elif val != marker_color:
+            result[r, c] = new_color
 
         if r == r2 and c == c2:
             break

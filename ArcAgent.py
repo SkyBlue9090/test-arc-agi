@@ -1097,16 +1097,15 @@ class TransformationLibrary:
         return result
 
     @staticmethod
-    def draw_spiral(grid: np.ndarray, **kwargs) -> np.ndarray:
+    def draw_spiral(grid: np.ndarray, train_pairs=None, **kwargs) -> np.ndarray:
         """
-        Draws a clockwise inward spiral of 3s on an all-zero grid.
+        Draws a clockwise inward spiral on an all-zero grid.
 
-        The spiral starts at (0,0), goes right along the top row, then winds
-        inward. Each successive ring is separated by a gap of one empty row/col.
-        Arm lengths follow the sequence: N-1, N-1, N-1, then decreasing pairs
-        (N-3, N-3), (N-5, N-5), ... where N = max(rows, cols).
-
-        Works for any square or near-square grid of all zeros.
+        Generalizations over the original:
+        - Handles non-square (rectangular) grids by alternating H-based and
+        W-based arm lengths instead of using max(H,W) for everything.
+        - Learns the spiral color from training pair outputs instead of
+        hardcoding color=3.
         """
         rows, cols = grid.shape
 
@@ -1114,32 +1113,67 @@ class TransformationLibrary:
         if np.any(grid != 0):
             return None
 
+        # --- Learn spiral color from training outputs, default to 3 ---
+        color = 3
+        if train_pairs is not None:
+            for inp, out in train_pairs:
+                out_arr = np.array(out)
+                nonzero_vals = out_arr[out_arr != 0]
+                if len(nonzero_vals) > 0:
+                    vals, counts = np.unique(nonzero_vals, return_counts=True)
+                    color = int(vals[np.argmax(counts)])
+                    break
+
         result = np.zeros((rows, cols), dtype=grid.dtype)
-        N = max(rows, cols)
 
-        # Build arm length sequence:
-        # First three arms: N-1 each (right, down, left of outer ring)
-        # Then pairs decreasing by 2: (N-3, N-3), (N-5, N-5), ...
-        arm_lengths = [N - 1, N - 1, N - 1]
-        length = N - 3
-        while length > 0:
-            arm_lengths.append(length)
-            arm_lengths.append(length)
-            length -= 2
+        # --- Build arm length sequence for H x W rectangle ---
+        # Arms alternate between horizontal (W-based) and vertical (H-based):
+        #   Arm 0 (R): W-1
+        #   Arm 1 (D): H-1
+        #   Arm 2 (L): W-1       <- same as arm 0
+        #   Arm 3 (U): H-3       <- H-1 minus 2 (leaves 2-row gap for next ring)
+        #   Arm 4 (R): W-3       <- W-1 minus 2
+        #   Arm 5 (D): H-5       <- H-3 minus 2
+        #   Arm 6 (L): W-5       <- W-3 minus 2
+        #   ...continuing until both w and h reach 0
+        H, W = rows, cols
+        arms = []
+        w = W - 1   # current horizontal arm length
+        h = H - 1   # current vertical arm length
 
-        # Directions: right, down, left, up (clockwise)
-        directions = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+        arms.append(w)   # Arm 0: R, W-1
+        arms.append(h)   # Arm 1: D, H-1
+        arms.append(w)   # Arm 2: L, W-1  (same w, not yet decremented)
+        h -= 2           # decrement H for U arm (and all future D/U arms)
+        w -= 2           # decrement W for next R/L arms
 
+        dir_idx = 3      # next arm is U (index 3)
+        while h > 0 or w > 0:
+            which = dir_idx % 4
+            if which in (1, 3):  # D or U: consume h
+                if h <= 0:
+                    break
+                arms.append(h)
+                h -= 2
+            else:                # R or L: consume w
+                if w <= 0:
+                    break
+                arms.append(w)
+                w -= 2
+            dir_idx += 1
+
+        # --- Draw the spiral ---
+        directions = [(0, 1), (1, 0), (0, -1), (-1, 0)]  # R, D, L, U
         r, c = 0, 0
-        result[r, c] = 3
+        result[r, c] = color
 
-        for arm_idx, arm_len in enumerate(arm_lengths):
+        for arm_idx, arm_len in enumerate(arms):
             dr, dc = directions[arm_idx % 4]
             for _ in range(arm_len):
                 r += dr
                 c += dc
                 if 0 <= r < rows and 0 <= c < cols:
-                    result[r, c] = 3
+                    result[r, c] = color
 
         return result
 
@@ -2636,22 +2670,11 @@ class ArcAgent:
         transforms.append(
             Transformation(
                 "draw_spiral",
-                TransformationLibrary.draw_spiral
+                TransformationLibrary.draw_spiral,
+                {"train_pairs": train_pairs}
             )
         )
-        # transforms.append(
-        #     Transformation(
-        #         "compare_vertical_halves_by_order",
-        #         TransformationLibrary.compare_vertical_halves_by_order
-        #     )
-        # )
-        # transforms.append(
-        #     Transformation(
-        #         "transform_right_mask_permuted",
-        #         TransformationLibrary.transform_right_mask_permuted,
-        #         {"train_pairs": train_pairs}
-        #     )
-        # )
+        
        
         transforms.append(
             Transformation(

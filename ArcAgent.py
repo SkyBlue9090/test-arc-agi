@@ -2303,7 +2303,6 @@ class ArcAgent:
         if result is not None:
             return [result]
         
-        
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

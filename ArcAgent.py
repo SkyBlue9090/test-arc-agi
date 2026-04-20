@@ -2264,9 +2264,9 @@ class ArcAgent:
 
         test_input = arc_problem.test_set().get_input_data().data()
         grid = test_input.copy()
-
-        #Fast path: if both colors are same/combined make blank 
-        # if blank, combined, make color pink
+        #following fast paths account for milestone D
+        #Fast path: if both colors are same/combined make the pixel blank 
+        # if blank, combined, make pixel color pink
         xor_result = solve_xor_two_halves(training_sets, test_input)
         if xor_result is not None:
             return [xor_result]

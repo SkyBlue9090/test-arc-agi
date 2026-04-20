@@ -2561,19 +2561,19 @@ class ArcAgent:
             )
         )
         #stuff we trying to fix xor mask permuted?
-        # transforms.append(
-        #     Transformation(
-        #         "vertical_xor_learned",
-        #         TransformationLibrary.compare_vertical_halves_xor_learned,
-        #         {"train_pairs": train_pairs}
-        #     )
-        # )
         transforms.append(
             Transformation(
-                "compare_vertical_halves_by_order",
-                TransformationLibrary.compare_vertical_halves_by_order
+                "vertical_xor_learned",
+                TransformationLibrary.compare_vertical_halves_xor_learned,
+                {"train_pairs": train_pairs}
             )
         )
+        # transforms.append(
+        #     Transformation(
+        #         "compare_vertical_halves_by_order",
+        #         TransformationLibrary.compare_vertical_halves_by_order
+        #     )
+        # )
         # transforms.append(
         #     Transformation(
         #         "transform_right_mask_permuted",

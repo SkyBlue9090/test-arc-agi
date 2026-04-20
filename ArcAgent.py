@@ -1095,105 +1095,6 @@ class TransformationLibrary:
         result = apply_op(L, R_perm, best_op)
         return result
     @staticmethod
-    def compare_vertical_halves_by_order(grid: np.ndarray, **kwargs) -> np.ndarray:
-        
-
-        rows, cols = grid.shape
-
-        # Find divider column
-        divider = None
-        for c in range(cols):
-            if np.all(grid[:, c] == grid[0, c]) and grid[0, c] != 0:
-                divider = c
-                break
-
-        if divider is None:
-            return None
-
-        left = grid[:, :divider]
-        right = grid[:, divider+1:]
-
-        if left.shape != right.shape:
-            return None
-
-        result = np.zeros_like(left)
-
-        for r in range(rows):
-            # positions of non-zero cells
-            left_pos = np.where(left[r] != 0)[0]
-            right_pos = np.where(right[r] != 0)[0]
-
-            # pair by order
-            k = min(len(left_pos), len(right_pos))
-
-            for i in range(k):
-                lp = left_pos[i]
-                rp = right_pos[i]
-
-                if lp != rp:
-                    # mark BOTH positions (this is key)
-                    result[r, lp] = 3
-                    result[r, rp] = 3
-
-        return result
-    @staticmethod
-    def transform_right_mask_permuted(grid: np.ndarray, train_pairs=None) -> np.ndarray:
-        import itertools
-
-        rows, cols = grid.shape
-
-        # Find divider
-        divider = None
-        for c in range(cols):
-            if len(np.unique(grid[:, c])) == 1 and grid[0, c] != 0:
-                divider = c
-                break
-
-        if divider is None:
-            return None
-
-        right = grid[:, divider+1:]
-
-        if right.shape[1] != 3:
-            return None
-
-        R = (right == 5).astype(int)
-
-        best_perm = (0, 1, 2)
-
-        if train_pairs:
-            best_score = -1
-
-            for perm in itertools.permutations(range(3)):
-                score = 0
-
-                for inp, out in train_pairs:
-                    inp = np.array(inp)
-                    out = np.array(out)
-
-                    # find divider
-                    d = None
-                    for c in range(inp.shape[1]):
-                        if len(np.unique(inp[:, c])) == 1 and inp[0, c] != 0:
-                            d = c
-                            break
-                    if d is None:
-                        continue
-
-                    r = (inp[:, d+1:] == 5).astype(int)
-
-                    if r.shape != out.shape:
-                        continue
-
-                    pred = r[:, perm] * 3
-                    score += np.sum(pred == out)
-
-                if score > best_score:
-                    best_score = score
-                    best_perm = perm
-
-        return R[:, best_perm] * 3
-    @staticmethod
     def stack_objects_vertically(grid: np.ndarray) -> np.ndarray:
         objects = find_objects(grid)
         if not objects:
@@ -2584,19 +2485,8 @@ class ArcAgent:
                 {"train_pairs": train_pairs}
             )
         )
-        # transforms.append(
-        #     Transformation(
-        #         "compare_vertical_halves_by_order",
-        #         TransformationLibrary.compare_vertical_halves_by_order
-        #     )
-        # )
-        # transforms.append(
-        #     Transformation(
-        #         "transform_right_mask_permuted",
-        #         TransformationLibrary.transform_right_mask_permuted,
-        #         {"train_pairs": train_pairs}
-        #     )
-        # )
+        
+        
        
         transforms.append(
             Transformation(

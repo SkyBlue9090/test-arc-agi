@@ -1011,6 +1011,7 @@ class TransformationLibrary:
     def compare_vertical_halves_xor_learned(grid: np.ndarray, train_pairs=None) -> np.ndarray:
         import itertools
         import numpy as np
+
         def apply_op(l, r, op_name):
             """Apply a binary operation between two binary masks and return a 0/3 grid."""
             if op_name == "xor":
@@ -1094,6 +1095,153 @@ class TransformationLibrary:
         R_perm = R[:, list(best_perm)]
         result = apply_op(L, R_perm, best_op)
         return result
+
+    @staticmethod
+    def draw_spiral(grid: np.ndarray, **kwargs) -> np.ndarray:
+        """
+        Draws a clockwise inward spiral of 3s on an all-zero grid.
+
+        The spiral starts at (0,0), goes right along the top row, then winds
+        inward. Each successive ring is separated by a gap of one empty row/col.
+        Arm lengths follow the sequence: N-1, N-1, N-1, then decreasing pairs
+        (N-3, N-3), (N-5, N-5), ... where N = max(rows, cols).
+
+        Works for any square or near-square grid of all zeros.
+        """
+        rows, cols = grid.shape
+
+        # Only apply if input is all zeros
+        if np.any(grid != 0):
+            return None
+
+        result = np.zeros((rows, cols), dtype=grid.dtype)
+        N = max(rows, cols)
+
+        # Build arm length sequence:
+        # First three arms: N-1 each (right, down, left of outer ring)
+        # Then pairs decreasing by 2: (N-3, N-3), (N-5, N-5), ...
+        arm_lengths = [N - 1, N - 1, N - 1]
+        length = N - 3
+        while length > 0:
+            arm_lengths.append(length)
+            arm_lengths.append(length)
+            length -= 2
+
+        # Directions: right, down, left, up (clockwise)
+        directions = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+
+        r, c = 0, 0
+        result[r, c] = 3
+
+        for arm_idx, arm_len in enumerate(arm_lengths):
+            dr, dc = directions[arm_idx % 4]
+            for _ in range(arm_len):
+                r += dr
+                c += dc
+                if 0 <= r < rows and 0 <= c < cols:
+                    result[r, c] = 3
+
+        return result
+
+    @staticmethod
+    def compare_vertical_halves_by_order(grid: np.ndarray, **kwargs) -> np.ndarray:
+        
+
+        rows, cols = grid.shape
+
+        # Find divider column
+        divider = None
+        for c in range(cols):
+            if np.all(grid[:, c] == grid[0, c]) and grid[0, c] != 0:
+                divider = c
+                break
+
+        if divider is None:
+            return None
+
+        left = grid[:, :divider]
+        right = grid[:, divider+1:]
+
+        if left.shape != right.shape:
+            return None
+
+        result = np.zeros_like(left)
+
+        for r in range(rows):
+            # positions of non-zero cells
+            left_pos = np.where(left[r] != 0)[0]
+            right_pos = np.where(right[r] != 0)[0]
+
+            # pair by order
+            k = min(len(left_pos), len(right_pos))
+
+            for i in range(k):
+                lp = left_pos[i]
+                rp = right_pos[i]
+
+                if lp != rp:
+                    # mark BOTH positions (this is key)
+                    result[r, lp] = 3
+                    result[r, rp] = 3
+
+        return result
+    @staticmethod
+    def transform_right_mask_permuted(grid: np.ndarray, train_pairs=None) -> np.ndarray:
+        import itertools
+
+        rows, cols = grid.shape
+
+        # Find divider
+        divider = None
+        for c in range(cols):
+            if len(np.unique(grid[:, c])) == 1 and grid[0, c] != 0:
+                divider = c
+                break
+
+        if divider is None:
+            return None
+
+        right = grid[:, divider+1:]
+
+        if right.shape[1] != 3:
+            return None
+
+        R = (right == 5).astype(int)
+
+        best_perm = (0, 1, 2)
+
+        if train_pairs:
+            best_score = -1
+
+            for perm in itertools.permutations(range(3)):
+                score = 0
+
+                for inp, out in train_pairs:
+                    inp = np.array(inp)
+                    out = np.array(out)
+
+                    # find divider
+                    d = None
+                    for c in range(inp.shape[1]):
+                        if len(np.unique(inp[:, c])) == 1 and inp[0, c] != 0:
+                            d = c
+                            break
+                    if d is None:
+                        continue
+
+                    r = (inp[:, d+1:] == 5).astype(int)
+
+                    if r.shape != out.shape:
+                        continue
+
+                    pred = r[:, perm] * 3
+                    score += np.sum(pred == out)
+
+                if score > best_score:
+                    best_score = score
+                    best_perm = perm
+
+        return R[:, best_perm] * 3
     @staticmethod
     def stack_objects_vertically(grid: np.ndarray) -> np.ndarray:
         objects = find_objects(grid)
@@ -2477,7 +2625,7 @@ class ArcAgent:
                 TransformationLibrary.compare_halves_union
             )
         )
-        #xor mask permutation fix
+        #stuff we trying to fix xor mask permuted?
         transforms.append(
             Transformation(
                 "vertical_xor_learned",
@@ -2485,7 +2633,26 @@ class ArcAgent:
                 {"train_pairs": train_pairs}
             )
         )
-        
+        transforms.append(
+            Transformation(
+                "draw_spiral",
+                TransformationLibrary.draw_spiral
+            )
+        )
+        # transforms.append(
+        #     Transformation(
+        #         "compare_vertical_halves_by_order",
+        #         TransformationLibrary.compare_vertical_halves_by_order
+        #     )
+        # )
+        # transforms.append(
+        #     Transformation(
+        #         "transform_right_mask_permuted",
+        #         TransformationLibrary.transform_right_mask_permuted,
+        #         {"train_pairs": train_pairs}
+        #     )
+        # )
+       
         transforms.append(
             Transformation(
                 "recolor_border",

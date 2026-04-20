@@ -1012,71 +1012,88 @@ class TransformationLibrary:
         import itertools
         import numpy as np
 
+        def apply_op(l, r, op_name):
+            """Apply a binary operation between two binary masks and return a 0/3 grid."""
+            if op_name == "xor":
+                mask = l ^ r
+            elif op_name == "nor":
+                mask = ((l == 0) & (r == 0)).astype(int)
+            elif op_name == "and":
+                mask = l & r
+            elif op_name == "or":
+                mask = l | r
+            elif op_name == "xnor":
+                mask = (l == r).astype(int)
+            elif op_name == "left_only":
+                mask = (l == 1) & (r == 0)
+            elif op_name == "right_only":
+                mask = (l == 0) & (r == 1)
+            else:
+                return None
+            return mask.astype(int) * 3
+
+        def find_divider(inp):
+            for c in range(inp.shape[1]):
+                if np.all(inp[:, c] == inp[0, c]) and inp[0, c] != 0:
+                    return c
+            return None
+
         rows, cols = grid.shape
-
-        # Find divider column
-        divider = None
-        for c in range(cols):
-            if np.all(grid[:, c] == grid[0, c]) and grid[0, c] != 0:
-                divider = c
-                break
-
+        divider = find_divider(grid)
         if divider is None:
             return None
 
         left = grid[:, :divider]
-        right = grid[:, divider+1:]
-
+        right = grid[:, divider + 1:]
         if left.shape != right.shape:
             return None
 
         L = (left != 0).astype(int)
         R = (right != 0).astype(int)
 
-        # Default permutation
+        ops = ["nor", "xor", "and", "or", "xnor", "left_only", "right_only"]
+
+        # Default: no permutation, nor operation (fits f2829549 and similar NOR problems)
+        best_op = "nor"
         best_perm = tuple(range(L.shape[1]))
 
-        # 🔥 GLOBAL LEARNING (FIXED)
         if train_pairs is not None:
             best_score = -1
 
-            for perm in itertools.permutations(range(L.shape[1])):
-                score = 0
-                valid = False
+            for op_name in ops:
+                for perm in itertools.permutations(range(L.shape[1])):
+                    score = 0
+                    valid = False
 
-                for inp, out in train_pairs:
-                    inp = np.array(inp)
-                    out = np.array(out)
+                    for inp, out in train_pairs:
+                        inp = np.array(inp)
+                        out = np.array(out)
 
-                    # find divider
-                    d = None
-                    for c in range(inp.shape[1]):
-                        if np.all(inp[:, c] == inp[0, c]) and inp[0, c] != 0:
-                            d = c
-                            break
-                    if d is None:
-                        continue
+                        d = find_divider(inp)
+                        if d is None:
+                            continue
 
-                    l = (inp[:, :d] != 0).astype(int)
-                    r = (inp[:, d+1:] != 0).astype(int)
+                        l = (inp[:, :d] != 0).astype(int)
+                        r = (inp[:, d + 1:] != 0).astype(int)
 
-                    if l.shape != r.shape or out.shape != l.shape:
-                        continue
+                        if l.shape != r.shape or out.shape != l.shape:
+                            continue
 
-                    r_perm = r[:, perm]
-                    pred = (l ^ r_perm) * 3
+                        r_perm = r[:, list(perm)]
+                        pred = apply_op(l, r_perm, op_name)
+                        if pred is None:
+                            continue
 
-                    valid = True
-                    score += np.sum(pred == out)
+                        valid = True
+                        score += np.sum(pred == out)
 
-                if valid and score > best_score:
-                    best_score = score
-                    best_perm = perm
+                    if valid and score > best_score:
+                        best_score = score
+                        best_op = op_name
+                        best_perm = perm
 
-        # Apply learned permutation to test input
-        R_perm = R[:, best_perm]
-        result = (L ^ R_perm) * 3
-
+        R_perm = R[:, list(best_perm)]
+        result = apply_op(L, R_perm, best_op)
         return result
     @staticmethod
     def compare_vertical_halves_by_order(grid: np.ndarray, **kwargs) -> np.ndarray:

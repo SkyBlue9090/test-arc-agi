@@ -2477,7 +2477,7 @@ class ArcAgent:
                 TransformationLibrary.compare_halves_union
             )
         )
-        #stuff we trying to fix xor mask permuted?
+        #xor mask permutation fix
         transforms.append(
             Transformation(
                 "vertical_xor_learned",
@@ -2486,8 +2486,6 @@ class ArcAgent:
             )
         )
         
-        
-       
         transforms.append(
             Transformation(
                 "recolor_border",

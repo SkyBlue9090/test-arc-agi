@@ -1238,105 +1238,7 @@ class TransformationLibrary:
                     result[br:br+block_size, bc:bc+block_size] = fill_color
 
         return result
-    @staticmethod
-    def compare_vertical_halves_by_order(grid: np.ndarray, **kwargs) -> np.ndarray:
-        
-
-        rows, cols = grid.shape
-
-        # Find divider column
-        divider = None
-        for c in range(cols):
-            if np.all(grid[:, c] == grid[0, c]) and grid[0, c] != 0:
-                divider = c
-                break
-
-        if divider is None:
-            return None
-
-        left = grid[:, :divider]
-        right = grid[:, divider+1:]
-
-        if left.shape != right.shape:
-            return None
-
-        result = np.zeros_like(left)
-
-        for r in range(rows):
-            # positions of non-zero cells
-            left_pos = np.where(left[r] != 0)[0]
-            right_pos = np.where(right[r] != 0)[0]
-
-            # pair by order
-            k = min(len(left_pos), len(right_pos))
-
-            for i in range(k):
-                lp = left_pos[i]
-                rp = right_pos[i]
-
-                if lp != rp:
-                    # mark BOTH positions (this is key)
-                    result[r, lp] = 3
-                    result[r, rp] = 3
-
-        return result
-    @staticmethod
-    def transform_right_mask_permuted(grid: np.ndarray, train_pairs=None) -> np.ndarray:
-        import itertools
-
-        rows, cols = grid.shape
-
-        # Find divider
-        divider = None
-        for c in range(cols):
-            if len(np.unique(grid[:, c])) == 1 and grid[0, c] != 0:
-                divider = c
-                break
-
-        if divider is None:
-            return None
-
-        right = grid[:, divider+1:]
-
-        if right.shape[1] != 3:
-            return None
-
-        R = (right == 5).astype(int)
-
-        best_perm = (0, 1, 2)
-
-        if train_pairs:
-            best_score = -1
-
-            for perm in itertools.permutations(range(3)):
-                score = 0
-
-                for inp, out in train_pairs:
-                    inp = np.array(inp)
-                    out = np.array(out)
-
-                    # find divider
-                    d = None
-                    for c in range(inp.shape[1]):
-                        if len(np.unique(inp[:, c])) == 1 and inp[0, c] != 0:
-                            d = c
-                            break
-                    if d is None:
-                        continue
-
-                    r = (inp[:, d+1:] == 5).astype(int)
-
-                    if r.shape != out.shape:
-                        continue
-
-                    pred = r[:, perm] * 3
-                    score += np.sum(pred == out)
-
-                if score > best_score:
-                    best_score = score
-                    best_perm = perm
-
-        return R[:, best_perm] * 3
+    
     @staticmethod
     def stack_objects_vertically(grid: np.ndarray) -> np.ndarray:
         objects = find_objects(grid)
@@ -1501,6 +1403,28 @@ class TransformationLibrary:
                         result[r, c] = neighbors[0]
 
         return result
+    # @staticmethod
+    # def minority_mask_recolor(grid: np.ndarray) -> np.ndarray:
+    #     vals, counts = np.unique(grid, return_counts=True)
+        
+    #     nonzero = [(v, c) for v, c in zip(vals, counts) if v != 0]
+    #     if len(nonzero) != 2:
+    #         return None
+
+    #     nonzero.sort(key=lambda x: x[1])
+    #     minority = nonzero[0][0]
+    #     majority = nonzero[1][0]
+
+    #     result = np.zeros_like(grid)
+
+    #     minority_count = nonzero[0][1]
+
+    #     # heuristic that matches training set
+    #     fill_color = majority if minority_count > 2 else minority
+
+    #     result[grid == minority] = fill_color
+
+    #     return result
     
 def get_object_interior(grid, obj_pixels):
     interior = []
@@ -2606,6 +2530,8 @@ def detect_macro_block_expansion(training_sets):
 
     return {"block_size": 3, "fill_color": 1}
 
+
+
 class ArcAgent:
     def __init__(self):
         """
@@ -2771,6 +2697,7 @@ class ArcAgent:
             if pred is not None:
                 return [pred]
 
+        
         transforms.append(
             Transformation(
                 "recolor_border",

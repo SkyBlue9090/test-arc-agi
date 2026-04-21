@@ -1403,28 +1403,28 @@ class TransformationLibrary:
                         result[r, c] = neighbors[0]
 
         return result
-    # @staticmethod
-    # def minority_mask_recolor(grid: np.ndarray) -> np.ndarray:
-    #     vals, counts = np.unique(grid, return_counts=True)
+    @staticmethod
+    def minority_mask_recolor(grid: np.ndarray) -> np.ndarray:
+        vals, counts = np.unique(grid, return_counts=True)
         
-    #     nonzero = [(v, c) for v, c in zip(vals, counts) if v != 0]
-    #     if len(nonzero) != 2:
-    #         return None
+        nonzero = [(v, c) for v, c in zip(vals, counts) if v != 0]
+        if len(nonzero) != 2:
+            return None
 
-    #     nonzero.sort(key=lambda x: x[1])
-    #     minority = nonzero[0][0]
-    #     majority = nonzero[1][0]
+        nonzero.sort(key=lambda x: x[1])
+        minority = nonzero[0][0]
+        majority = nonzero[1][0]
 
-    #     result = np.zeros_like(grid)
+        result = np.zeros_like(grid)
 
-    #     minority_count = nonzero[0][1]
+        minority_count = nonzero[0][1]
 
-    #     # heuristic that matches training set
-    #     fill_color = majority if minority_count > 2 else minority
+        # heuristic that matches training set
+        fill_color = majority if minority_count > 2 else minority
 
-    #     result[grid == minority] = fill_color
+        result[grid == minority] = fill_color
 
-    #     return result
+        return result
     
 def get_object_interior(grid, obj_pixels):
     interior = []
@@ -2530,6 +2530,42 @@ def detect_macro_block_expansion(training_sets):
 
     return {"block_size": 3, "fill_color": 1}
 
+def detect_minority_mask_recolor(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        # must be same shape
+        if inp.shape != out.shape:
+            return None
+
+        in_vals = [v for v in np.unique(inp) if v != 0]
+        if len(in_vals) != 2:
+            return None
+
+        out_vals = np.unique(out)
+
+        # output must be binary-like: 0 + one color
+        nonzero_out = [v for v in out_vals if v != 0]
+        if len(nonzero_out) != 1:
+            return None
+
+        target_color = nonzero_out[0]
+
+        # check: output mask matches EXACTLY one of input colors
+        mask = (out == target_color)
+
+        matches_any = False
+        for c in in_vals:
+            if np.array_equal(mask, inp == c):
+                matches_any = True
+                break
+
+        if not matches_any:
+            return None
+
+    return True
+
 
 
 class ArcAgent:
@@ -2697,7 +2733,10 @@ class ArcAgent:
             if pred is not None:
                 return [pred]
 
-        
+        if detect_minority_mask_recolor(training_sets):
+            pred = TransformationLibrary.minority_mask_recolor(test_input)
+            if pred is not None:
+                return [pred]
         transforms.append(
             Transformation(
                 "recolor_border",

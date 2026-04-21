@@ -2715,7 +2715,7 @@ def detect_gravity_to_wall(training_sets):
         if not np.array_equal(expected, out):
             return False
     return True
-
+# solver for d687bc17 problem(solves training, not testing yet)
 def solve_gravity_to_wall(training_sets, test_input):
     if not detect_gravity_to_wall(training_sets):
         return None

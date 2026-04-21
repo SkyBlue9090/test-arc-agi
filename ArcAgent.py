@@ -2601,6 +2601,7 @@ def detect_minority_mask_recolor(training_sets):
 
     return True
 
+
 def infer_mask_color(training_sets):
     mask_colors = []
 
@@ -2629,6 +2630,96 @@ def infer_mask_color(training_sets):
         return None
 
     return mask_colors[0]
+
+def hollow_out_rectangles(grid):
+    #for each object found from find_objects, find the min/max rows and columns for the rectangles
+    #for each r and c where it is in between min and max(for column/row), then convert that pixel to 0
+    #this hollows out every other pixel in the rectangle other than min/max rows/columns
+    result = grid.copy()
+    objects = find_objects(grid)
+    for obj in objects:
+        rows_o = [r for r, c in obj]
+        cols_o = [c for r, c in obj]
+        rmin, rmax = min(rows_o), max(rows_o)
+        cmin, cmax = min(cols_o), max(cols_o)
+        for r, c in obj:
+            if rmin < r < rmax and cmin < c < cmax:
+                result[r, c] = 0
+    return result
+def detect_hollow_rectangle(training_sets):
+    # scans every training input/output, checks if the hollowed out versions of the training input matches the training output
+    #if so, then return true
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        if inp.shape != out.shape:
+            return False
+        expected = hollow_out_rectangles(inp)
+        if not np.array_equal(expected, out):
+            return False
+    return True
+def solve_hollow_rectangle(training_sets, test_input):
+    if not detect_hollow_rectangle(training_sets):
+        return None
+    return hollow_out_rectangles(test_input)
+
+def apply_gravity_to_wall(grid):
+    rows, cols = grid.shape
+    result = np.zeros_like(grid)
+    top_vals = set(int(v) for v in grid[0, 1:cols-1] if v != 0)
+    bottom_vals = set(int(v) for v in grid[rows-1, 1:cols-1] if v != 0)
+    left_vals = set(int(v) for v in grid[1:rows-1, 0] if v != 0)
+    right_vals = set(int(v) for v in grid[1:rows-1, cols-1] if v != 0)
+    if len(top_vals) != 1 or len(bottom_vals) != 1 or len(left_vals) != 1 or len(right_vals) != 1:
+        return None
+    top_color = top_vals.pop()
+    bottom_color = bottom_vals.pop()
+    left_color = left_vals.pop()
+    right_color = right_vals.pop()
+    result[0, :] = grid[0, :]
+    result[rows-1, :] = grid[rows-1, :]
+    result[1:rows-1, 0] = grid[1:rows-1, 0]
+    result[1:rows-1, cols-1] = grid[1:rows-1, cols-1]
+    wall_map = {
+        left_color: ("left", 1),
+        right_color: ("right", cols - 2),
+        top_color: ("top", 1),
+        bottom_color: ("bottom", rows - 2),
+    }
+    for r in range(1, rows - 1):
+        for c in range(1, cols - 1):
+            color = int(grid[r, c])
+            if color == 0:
+                continue
+            if color not in wall_map:
+                continue
+            direction, idx = wall_map[color]
+            if direction == "left":
+                result[r, idx] = color
+            elif direction == "right":
+                result[r, idx] = color
+            elif direction == "top":
+                result[idx, c] = color
+            elif direction == "bottom":
+                result[idx, c] = color
+    return result
+def detect_gravity_to_wall(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        if inp.shape != out.shape:
+            return False
+        expected = apply_gravity_to_wall(inp)
+        if expected is None:
+            return False
+        if not np.array_equal(expected, out):
+            return False
+    return True
+
+def solve_gravity_to_wall(training_sets, test_input):
+    if not detect_gravity_to_wall(training_sets):
+        return None
+    return apply_gravity_to_wall(test_input)
 
 class ArcAgent:
     def __init__(self):
@@ -2712,6 +2803,15 @@ class ArcAgent:
         if result is not None:
             return [result]
         
+
+        #Fast path: hollow out filled rectangles, keeping only the border
+        hollow_result = solve_hollow_rectangle(training_sets, test_input)
+        if hollow_result is not None:
+            return [hollow_result]
+        # Fast path: interior pixels have gravity for their respective colors
+        gravity_result = solve_gravity_to_wall(training_sets, test_input)
+        if gravity_result is not None:
+            return [gravity_result]
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

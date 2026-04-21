@@ -1406,23 +1406,41 @@ class TransformationLibrary:
     @staticmethod
     def minority_mask_recolor(grid: np.ndarray) -> np.ndarray:
         vals, counts = np.unique(grid, return_counts=True)
-        
         nonzero = [(v, c) for v, c in zip(vals, counts) if v != 0]
+
         if len(nonzero) != 2:
             return None
 
+        # sort by frequency
         nonzero.sort(key=lambda x: x[1])
         minority = nonzero[0][0]
         majority = nonzero[1][0]
 
+        mask = (grid == minority)
+
+        # --- detect symmetric cross pattern ---
+        coords = np.argwhere(mask)
+        if len(coords) > 0:
+            rows = coords[:, 0]
+            cols = coords[:, 1]
+
+            # check symmetry around center
+            center_r = (rows.min() + rows.max()) // 2
+            center_c = (cols.min() + cols.max()) // 2
+
+            symmetric = True
+            for r, c in coords:
+                if not mask[2*center_r - r, 2*center_c - c]:
+                    symmetric = False
+                    break
+        else:
+            symmetric = False
+
+        # choose fill color
+        fill_color = minority if symmetric else majority
+
         result = np.zeros_like(grid)
-
-        minority_count = nonzero[0][1]
-
-        # heuristic that matches training set
-        fill_color = majority if minority_count > 2 else minority
-
-        result[grid == minority] = fill_color
+        result[mask] = fill_color
 
         return result
     
@@ -2737,6 +2755,14 @@ class ArcAgent:
             pred = TransformationLibrary.minority_mask_recolor(test_input)
             if pred is not None:
                 return [pred]
+        #(old attempt)
+        # if detect_minority_mask_recolor(training_sets):
+        #     pred = TransformationLibrary.minority_mask_recolor(
+        #         test_input,
+        #         train_pairs=[(ts.get_input_data().data(), ts.get_output_data().data()) for ts in training_sets]
+        #     )
+        #     if pred is not None:
+        #         return [pred]
         transforms.append(
             Transformation(
                 "recolor_border",

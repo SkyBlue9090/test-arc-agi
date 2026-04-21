@@ -1443,6 +1443,23 @@ class TransformationLibrary:
         result[mask] = fill_color
 
         return result
+    @staticmethod
+    def learned_mask_recolor(grid: np.ndarray, mask_color: int) -> np.ndarray:
+        vals = [v for v in np.unique(grid) if v != 0]
+        if len(vals) != 2:
+            return None
+
+        # the other color becomes fill
+        other_color = [v for v in vals if v != mask_color]
+        if len(other_color) != 1:
+            return None
+
+        fill_color = other_color[0]
+
+        result = np.zeros_like(grid)
+        result[grid == mask_color] = fill_color
+
+        return result
     
 def get_object_interior(grid, obj_pixels):
     interior = []
@@ -2584,7 +2601,34 @@ def detect_minority_mask_recolor(training_sets):
 
     return True
 
+def infer_mask_color(training_sets):
+    mask_colors = []
 
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        in_colors = [c for c in np.unique(inp) if c != 0]
+        out_color = [c for c in np.unique(out) if c != 0]
+
+        if len(in_colors) != 2 or len(out_color) != 1:
+            return None
+
+        out_color = out_color[0]
+
+        # find which input color matches output mask
+        for c in in_colors:
+            if np.array_equal(inp == c, out != 0):
+                mask_colors.append(c)
+                break
+        else:
+            return None
+
+    # all training examples must agree
+    if len(set(mask_colors)) != 1:
+        return None
+
+    return mask_colors[0]
 
 class ArcAgent:
     def __init__(self):
@@ -2751,18 +2795,20 @@ class ArcAgent:
             if pred is not None:
                 return [pred]
 
-        if detect_minority_mask_recolor(training_sets):
-            pred = TransformationLibrary.minority_mask_recolor(test_input)
-            if pred is not None:
-                return [pred]
-        #(old attempt)
         # if detect_minority_mask_recolor(training_sets):
-        #     pred = TransformationLibrary.minority_mask_recolor(
-        #         test_input,
-        #         train_pairs=[(ts.get_input_data().data(), ts.get_output_data().data()) for ts in training_sets]
-        #     )
+        #     pred = TransformationLibrary.minority_mask_recolor(test_input)
         #     if pred is not None:
         #         return [pred]
+            
+        mask_color = infer_mask_color(training_sets)
+
+        if mask_color is not None:
+            pred = TransformationLibrary.learned_mask_recolor(
+                test_input,
+                mask_color
+            )
+            if pred is not None:
+                return [pred]
         transforms.append(
             Transformation(
                 "recolor_border",

@@ -1178,6 +1178,38 @@ class TransformationLibrary:
         return result
 
     @staticmethod
+    def diagonal_rays_from_point(grid: np.ndarray, **kwargs) -> np.ndarray:
+        """
+        Finds the single non-zero cell in the grid and draws 4 diagonal rays
+        (upper-left, upper-right, lower-left, lower-right) from that point,
+        each extending until it hits the grid boundary.
+
+        The source cell itself keeps its color. All ray cells are set to the
+        same color as the source.
+
+        Returns None if the grid has zero or more than one non-zero value.
+        """
+        rows, cols = grid.shape
+        nonzero = list(zip(*np.where(grid != 0)))
+
+        if len(nonzero) != 1:
+            return None
+
+        pr, pc = nonzero[0]
+        color = int(grid[pr, pc])
+
+        result = np.zeros((rows, cols), dtype=grid.dtype)
+        result[pr, pc] = color
+
+        for dr, dc in [(-1, -1), (-1, 1), (1, -1), (1, 1)]:
+            r, c = pr + dr, pc + dc
+            while 0 <= r < rows and 0 <= c < cols:
+                result[r, c] = color
+                r += dr
+                c += dc
+
+        return result
+    @staticmethod
     def compare_vertical_halves_by_order(grid: np.ndarray, **kwargs) -> np.ndarray:
         
 
@@ -2674,8 +2706,13 @@ class ArcAgent:
                 {"train_pairs": train_pairs}
             )
         )
-        
-       
+        transforms.append(
+            Transformation(
+                "diagonal_rays_from_point",
+                TransformationLibrary.diagonal_rays_from_point
+            )
+        )
+    
         transforms.append(
             Transformation(
                 "recolor_border",

@@ -598,15 +598,6 @@ class DrawHalfLineFromPixelOp(Operation):
 
         return result
 
-class DrawUpwardFromMinorityOp(Operation):
-    def apply(self, grid):
-        result = grid.copy()
-        found = find_minority_color_pixel(grid)
-        if not found:
-            return None
-        color, (r, c) = found
-        result[:r, c] = color
-        return result
 
 class CompareHalvesCustomOp(Operation):
     def apply(self, grid):
@@ -3456,13 +3447,6 @@ class ArcAgent:
                     lambda g, d=direction: DrawHalfLineFromPixelOp(d).apply(g)
                 )
             )
-
-        transforms.append(
-            Transformation(
-                "draw_up_from_minority",
-                lambda g: DrawUpwardFromMinorityOp().apply(g)
-            )
-        )
 
         transforms.append(
             Transformation(

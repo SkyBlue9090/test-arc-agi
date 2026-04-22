@@ -254,9 +254,29 @@ class StaircaseFillOp(Operation):
         return result
 
 class ColumnStaircaseOp(Operation):
+    def __init__(self, training_sets=None):
+        self.training_sets = training_sets
+
     def apply(self, grid):
         rows, cols = grid.shape
         result = grid.copy()
+        
+        if self.training_sets:
+            # Learn pattern: for each row, how many nonzero cols in output?
+            # Use first training example to figure out the pattern
+            arcset = self.training_sets[0]
+            train_in = arcset.get_input_data().data()
+            train_out = arcset.get_output_data().data()
+            if train_in.shape[0] == rows:
+                for r in range(rows):
+                    train_count = int(np.sum(train_out[r] != 0))
+                    # zero out everything past train_count nonzero columns
+                    nonzero_cols = [c for c in range(cols) if result[r, c] != 0]
+                    for c in nonzero_cols[train_count:]:
+                        result[r, c] = 0
+                return result
+        
+        # Fallback: drop one column per row from right
         for r in range(rows):
             if r > 0:
                 result[r, cols - r:] = 0
@@ -1726,18 +1746,58 @@ def detect_staircase_pattern(training_sets):
     return True
 
 def detect_column_staircase(training_sets):
-    """Detects outputs where each row has <= nonzero count of previous row."""
+    """Detects if each row progressively loses the rightmost nonzero column."""
     for arcset in training_sets:
+        inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
-        counts = [int(np.sum(out[r] != 0)) for r in range(out.shape[0])]
+        if inp.shape != out.shape:
+            return False
+        rows, cols = out.shape
+        counts = [int(np.sum(out[r] != 0)) for r in range(rows)]
         if len(counts) < 2:
             return False
-        # Must be non-increasing overall
-        if counts[0] <= counts[-1]:
-            return False
+        # Allow counts to be non-increasing (each row <= previous row nonzero count)
         for i in range(len(counts)-1):
             if counts[i] < counts[i+1]:
                 return False
+        # Must have at least some decrease
+        if counts[0] == counts[-1]:
+            return False
+    return True
+
+def detect_frequency_staircase(training_sets):
+    """
+    Detects the pattern where each color appears in output row r
+    iff its frequency in the input is > r.
+    Colors are sorted by frequency descending across columns.
+    """
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        vals, cnts = np.unique(inp, return_counts=True)
+        color_freqs = sorted(
+            [(int(v), int(c)) for v, c in zip(vals, cnts) if v != 0],
+            key=lambda x: -x[1]
+        )
+
+        if not color_freqs:
+            return False
+
+        n_colors = len(color_freqs)
+        max_freq = color_freqs[0][1]
+
+        if out.shape != (max_freq, n_colors):
+            return False
+
+        for r in range(max_freq):
+            col_idx = 0
+            for color, freq in color_freqs:
+                expected = color if freq > r else 0
+                if int(out[r, col_idx]) != expected:
+                    return False
+                col_idx += 1
+
     return True
 
 def detect_minority_pixel_line_up(training_sets):
@@ -3034,15 +3094,15 @@ def solve_frame_blocks(training_sets, test_input):
     c1, c2 = colors
 
     # --- draw 3x3 blocks ---
-    def draw_block(r, c, outer, inner):
+    def draw_block(r, c, main_color, other_color):
         for dr in [-1, 0, 1]:
             for dc in [-1, 0, 1]:
                 rr, cc = r + dr, c + dc
                 if 0 <= rr < h and 0 <= cc < w:
                     if dr == 0 and dc == 0:
-                        out[rr, cc] = inner
+                        out[rr, cc] = main_color      # FIX
                     else:
-                        out[rr, cc] = outer
+                        out[rr, cc] = other_color     # FIX
 
     for (r, c) in positions[c1]:
         draw_block(r, c, c1, c2)
@@ -3051,23 +3111,27 @@ def solve_frame_blocks(training_sets, test_input):
         draw_block(r, c, c2, c1)
 
     # --- connectors (learned color from training) ---
-    connector_color = 5  # consistent across all training examples
-
+    connector_color = 5
     centers = [pos for plist in positions.values() for pos in plist]
 
     for i in range(len(centers)):
         for j in range(i + 1, len(centers)):
-            r1, c1_ = centers[i]
-            r2, c2_ = centers[j]
+            r1, c1 = centers[i]
+            r2, c2 = centers[j]
 
+            # Same row
             if r1 == r2:
-                for c in range(min(c1_, c2_) + 1, max(c1_, c2_)):
-                    out[r1, c] = connector_color
+                step = 2
+                for c in range(min(c1, c2) + 1, max(c1, c2), step):
+                    if out[r1, c] == 0:
+                        out[r1, c] = connector_color
 
-            if c1_ == c2_:
-                for r in range(min(r1, r2) + 1, max(r1, r2)):
-                    out[r, c1_] = connector_color
-
+            # Same column
+            elif c1 == c2:
+                step = 2
+                for r in range(min(r1, r2) + 1, max(r1, r2), step):
+                    if out[r, c1] == 0:
+                        out[r, c1] = connector_color
     return out
 
 class ArcAgent:
@@ -3171,15 +3235,36 @@ class ArcAgent:
             pred = solve_two_object_diagonal_tails(training_sets, test_input)
             if pred is not None:
                 return [pred]
+
+        #Fast paths attempting to solve f35d900a problem (failing)    
+        # if detect_f35d900a(test_input):
+        #     pred = solve_f35d900a(test_input)
+        #     if pred is not None:
+        #         return [pred]
             
-        if detect_f35d900a(test_input):
-            pred = solve_f35d900a(test_input)
+        if detect_frame_blocks(training_sets):
+            pred = solve_frame_blocks(training_sets, test_input)
             if pred is not None:
                 return [pred]
-            
-        if self.detect_frame_blocks(training_sets):
-            return [self.solve_frame_blocks(training_sets, test_input)]
-    
+
+        # Fast path: frequency staircase (9af7a82c pattern)
+        if detect_frequency_staircase(training_sets):
+            vals, cnts = np.unique(test_input, return_counts=True)
+            color_freqs = sorted(
+                [(int(v), int(c)) for v, c in zip(vals, cnts) if v != 0],
+                key=lambda x: -x[1]
+            )
+            if color_freqs:
+                n_colors = len(color_freqs)
+                max_freq = color_freqs[0][1]
+                result = np.zeros((max_freq, n_colors), dtype=test_input.dtype)
+                for r in range(max_freq):
+                    col_idx = 0
+                    for color, freq in color_freqs:
+                        if freq > r:
+                            result[r, col_idx] = color
+                        col_idx += 1
+                return [result]
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)
@@ -3487,19 +3572,19 @@ class ArcAgent:
                 return [result]
         # Fast path: column staircase
         if detect_column_staircase(training_sets):
-            ref_out = training_sets[0].get_output_data().data()
-            ref_in = training_sets[0].get_input_data().data()
-            rows, cols = ref_out.shape 
-            result = np.zeros((rows, cols), dtype=test_input.dtype)
-            for r in range(rows):
-                ref_nonzero = [c for c in range(ref_in.shape[1]) if ref_in[r, c] != 0] if r < ref_in.shape[0] else []
-                out_count = int(np.sum(ref_out[r] != 0))
-                # Copy the first out_count nonzero pixels from test_input row r if available
-                if r < test_input.shape[0]:
-                    test_nonzero_cols = [c for c in range(test_input.shape[1]) if test_input[r, c] != 0]
-                    for i, c in enumerate(test_nonzero_cols[:out_count]):
-                        if c < result.shape[1] and r < result.shape[0]:
-                            result[r, c] = test_input[r, c] #makes sure to only write to result if index is valid
+            best_arcset = max(training_sets, key=lambda a: a.get_output_data().data().shape[0])
+            ref_out = best_arcset.get_output_data().data()
+            out_rows, out_cols = ref_out.shape
+            # Get the source row (test input row 0 or only row)
+            src_row = test_input[0] if test_input.shape[0] == 1 else test_input[0]
+            # Get nonzero columns from source in order
+            src_nonzero = [(c, int(src_row[c])) for c in range(len(src_row)) if src_row[c] != 0]
+            result = np.zeros((out_rows, out_cols), dtype=test_input.dtype)
+            for r in range(out_rows):
+                keep_count = int(np.sum(ref_out[r] != 0))
+                for i, (c, val) in enumerate(src_nonzero[:keep_count]):
+                    if c < out_cols:
+                        result[r, c] = val
             return [result]
 
         # Fast path: minority pixel draws line upward

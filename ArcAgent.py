@@ -2834,20 +2834,12 @@ def detect_two_object_diagonal_tails(training_sets):
         grid = arcset.get_input_data().data()
         objects = find_objects(grid)
 
-        # must be exactly 2 objects
         if len(objects) != 2:
             return False
-
-        # each object must be solid block (small)
-        for obj in objects:
-            if len(obj) < 2:
-                return False
 
     return True
 
 def solve_two_object_diagonal_tails(training_sets, test_input):
-    import numpy as np
-
     grid = test_input.copy()
     rows, cols = grid.shape
 
@@ -2855,27 +2847,125 @@ def solve_two_object_diagonal_tails(training_sets, test_input):
     if len(objects) != 2:
         return None
 
+    # sort objects top → bottom
+    objects_sorted = sorted(objects, key=lambda obj: min(r for r, c in obj))
+
     result = grid.copy()
 
-    # Find all cells belonging to color 1 objects in training pattern
-    # (anchor based on full structure, not per object)
-    all_cells = [cell for obj in objects for cell in obj]
+    # top object → up-left, bottom object → down-right
+    directions = [(-1, -1), (+1, +1)]
 
-    min_r = min(r for r, c in all_cells)
-    min_c = min(r for r, c in all_cells)  # anchor row-ish reference
-    anchor_c = min(c for r, c in all_cells)
+    for obj, (dr, dc) in zip(objects_sorted, directions):
+        color = grid[obj[0][0], obj[0][1]]
 
-    # start above-left of structure
-    r, c = max(0, min_r - 1), anchor_c
+        min_r = min(r for r, c in obj)
+        max_r = max(r for r, c in obj)
+        min_c = min(c for r, c in obj)
+        max_c = max(c for r, c in obj)
 
-    # draw single diagonal chain
-    while r < rows and c < cols:
-        if result[r, c] == 0:
-            result[r, c] = 1
-        r += 1
-        c += 1
+        # ✅ correct anchor corner
+        if dr == -1 and dc == -1:
+            r, c = min_r, min_c   # top-left
+        elif dr == +1 and dc == +1:
+            r, c = max_r, max_c   # bottom-right
+        else:
+            return None
+
+        # step outward
+        r += dr
+        c += dc
+
+        while 0 <= r < rows and 0 <= c < cols:
+            if result[r, c] != 0:
+                break
+            result[r, c] = color
+            r += dr
+            c += dc
 
     return result
+
+def detect_f35d900a(grid):
+    import numpy as np
+    
+    vals = grid[grid != 0]
+    
+    # Must have exactly 4 colored pixels
+    if len(vals) != 4:
+        return False
+    
+    unique, counts = np.unique(vals, return_counts=True)
+    
+    # Must be exactly 2 colors, each appearing twice
+    if len(unique) != 2:
+        return False
+    
+    if not all(c == 2 for c in counts):
+        return False
+    
+    return True
+
+def solve_f35d900a(grid):
+    import numpy as np
+    
+    h, w = grid.shape
+    out = np.zeros_like(grid)
+    
+    # Get positions by color
+    positions = {}
+    for r in range(h):
+        for c in range(w):
+            val = grid[r, c]
+            if val != 0:
+                positions.setdefault(val, []).append((r, c))
+    
+    colors = list(positions.keys())
+    A, B = colors[0], colors[1]
+    
+    A_pts = positions[A]
+    B_pts = positions[B]
+    
+    # --- FIXED 3x3 blocks ---
+    def draw_block(center, main_color, other_color):
+        r, c = center
+
+        for dr in range(-1, 2):
+            for dc in range(-1, 2):
+                rr, cc = r + dr, c + dc
+
+                if 0 <= rr < h and 0 <= cc < w:
+
+                    if dr == 0 and dc == 0:
+                        out[rr, cc] = main_color
+                    else:
+                        out[rr, cc] = other_color
+        
+    for pt in A_pts:
+        draw_block(pt, A, B)
+    for pt in B_pts:
+        draw_block(pt, B, A)
+    
+    # --- FIXED 5 pattern ---
+    
+    # Collect all anchor rows and cols
+    rows = sorted([r for pts in positions.values() for (r, _) in pts])
+    cols = sorted([c for pts in positions.values() for (_, c) in pts])
+    
+    r_min, r_max = min(rows), max(rows)
+    c_min, c_max = min(cols), max(cols)
+    
+    # Fill vertical 5 columns
+    for c in cols:
+        for r in range(r_min + 2, r_max, 2):
+            if out[r, c] == 0:
+                out[r, c] = 5
+    
+    # Fill horizontal 5 rows
+    for r in rows:
+        for c in range(c_min + 2, c_max, 2):
+            if out[r, c] == 0:
+                out[r, c] = 5
+    
+    return out
 
 class ArcAgent:
     def __init__(self):
@@ -2968,7 +3058,7 @@ class ArcAgent:
         gravity_result = solve_gravity_to_wall(training_sets, test_input)
         if gravity_result is not None:
             return [gravity_result]
-        # Fast path: solve 3de prob
+        # Fast path: solves 3de prob
         if detect_anchor_interior_extraction(training_sets):
             pred = solve_anchor_interior_extraction(training_sets, test_input)
             if pred is not None:
@@ -2976,6 +3066,11 @@ class ArcAgent:
         #Fast path: solve 5c0 prob
         if detect_two_object_diagonal_tails(training_sets):
             pred = solve_two_object_diagonal_tails(training_sets, test_input)
+            if pred is not None:
+                return [pred]
+            
+        if detect_f35d900a(test_input):
+            pred = solve_f35d900a(test_input)
             if pred is not None:
                 return [pred]
     

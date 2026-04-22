@@ -2721,6 +2721,58 @@ def solve_gravity_to_wall(training_sets, test_input):
         return None
     return apply_gravity_to_wall(test_input)
 
+def detect_anchor_interior_extraction(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+
+        vals, counts = np.unique(inp, return_counts=True)
+        nonzero = [(v, c) for v, c in zip(vals, counts) if v != 0]
+
+        # must have a color appearing exactly 4 times
+        if not any(c == 4 for _, c in nonzero):
+            return False
+
+    return True
+
+def solve_anchor_interior_extraction(training_sets, test_input):
+    grid = test_input
+
+    vals, counts = np.unique(grid, return_counts=True)
+    nonzero = [(v, c) for v, c in zip(vals, counts) if v != 0]
+
+    if len(nonzero) < 1:
+        return None
+
+    # --- find anchor color (exactly 4 pixels) ---
+    anchor_candidates = [v for v, c in nonzero if c == 4]
+    if len(anchor_candidates) != 1:
+        return None
+
+    anchor_color = anchor_candidates[0]
+
+    # --- get anchor coordinates ---
+    coords = np.argwhere(grid == anchor_color)
+    rows = coords[:, 0]
+    cols = coords[:, 1]
+
+    rmin, rmax = rows.min(), rows.max()
+    cmin, cmax = cols.min(), cols.max()
+
+    # must form a box with interior
+    if rmax - rmin < 2 or cmax - cmin < 2:
+        return None
+
+    # --- extract interior ---
+    interior = grid[rmin+1:rmax, cmin+1:cmax]
+
+    # --- build output ---
+    result = np.zeros_like(interior)
+
+    # copy shape but recolor EVERYTHING nonzero → anchor_color
+    result[interior != 0] = anchor_color
+
+    return result
+
 class ArcAgent:
     def __init__(self):
         """
@@ -2812,6 +2864,11 @@ class ArcAgent:
         gravity_result = solve_gravity_to_wall(training_sets, test_input)
         if gravity_result is not None:
             return [gravity_result]
+        # Fast path: solve 3de prob
+        if detect_anchor_interior_extraction(training_sets):
+            pred = solve_anchor_interior_extraction(training_sets, test_input)
+            if pred is not None:
+                return [pred]
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

@@ -3096,7 +3096,7 @@ class ArcAgent:
                         result[nr, nc] = moving_color
             return [result]
 
-        # Fast path: staircase fill
+        # Fast path: staircase fill (bbc9ae5d)
         if detect_staircase_pattern(training_sets):
             src_row = test_input[0]
             cols = len(src_row)

@@ -1800,29 +1800,67 @@ def detect_frequency_staircase(training_sets):
 
     return True
 
-def detect_minority_pixel_line_up(training_sets):
-    """
-    Detects: minority color pixel shoots a line upward to top of grid.
-    Returns True if this pattern holds across all training examples.
-    """
+def find_minority_line_direction(grid):
+    found = find_minority_color_pixel(grid)
+    if not found:
+        return None
+    color, (r, c) = found
+    r, c = int(r), int(c)
+    rows, cols = grid.shape
+
+    def count_zeros_skipping_nonzero(dr, dc):
+        """Count zeros in this direction, skipping over any nonzero cells."""
+        total_zeros = 0
+        rr, cc = r + dr, c + dc
+        while 0 <= rr < rows and 0 <= cc < cols:
+            if grid[rr, cc] == 0:
+                total_zeros += 1
+            rr += dr
+            cc += dc
+        return total_zeros
+
+    scores = {
+        'up':    count_zeros_skipping_nonzero(-1, 0),
+        'down':  count_zeros_skipping_nonzero(1, 0),
+        'left':  count_zeros_skipping_nonzero(0, -1),
+        'right': count_zeros_skipping_nonzero(0, 1),
+    }
+
+    best_dir = max(scores, key=lambda d: scores[d])
+    if scores[best_dir] == 0:
+        return None
+
+    return (color, r, c, best_dir)
+
+def detect_minority_pixel_line(training_sets):
     for arcset in training_sets:
         inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
         if inp.shape != out.shape:
             return False
-        # Find minority color in input
-        found = find_minority_color_pixel(inp)
-        if not found:
+
+        result_info = find_minority_line_direction(inp)
+        if not result_info:
             return False
-        color, (r, c) = found
-        # Check output has a vertical line of that color from row 0 to r-1 at column c
-        for row in range(r):
-            if out[row, c] != color:
-                return False
-        # Check the rest of the output matches input (diamond preserved)
-        for row in range(r, inp.shape[0]):
-            if not np.array_equal(out[row], inp[row]):
-                return False
+
+        color, r, c, direction = result_info
+        rows, cols = inp.shape
+
+        dr = {'up': -1, 'down': 1, 'left': 0, 'right': 0}[direction]
+        dc = {'up': 0, 'down': 0, 'left': -1, 'right': 1}[direction]
+
+        # Build expected output: fill only zero cells in that direction
+        pred = inp.copy()
+        rr, cc = r + dr, c + dc
+        while 0 <= rr < rows and 0 <= cc < cols:
+            if inp[rr, cc] == 0:
+                pred[rr, cc] = color
+            rr += dr
+            cc += dc
+
+        if not np.array_equal(pred, out):
+            return False
+
     return True
 
 def detect_fourfold_tiling(training_sets):
@@ -3588,38 +3626,47 @@ class ArcAgent:
             return [result]
 
         # Fast path: minority pixel draws line upward
-        # if detect_minority_pixel_line_up(training_sets):
+        # Try it on training and verify before committing
+        # minority_line_works = True
+        # for arcset in training_sets:
+        #     inp_t = arcset.get_input_data().data()
+        #     out_t = arcset.get_output_data().data()
+        #     if inp_t.shape != out_t.shape:
+        #         minority_line_works = False
+        #         break
+        #     found_t = find_minority_color_pixel(inp_t)
+        #     if not found_t:
+        #         minority_line_works = False
+        #         break
+        #     color_t, (r_t, c_t) = found_t
+        #     pred_t = inp_t.copy()
+        #     pred_t[:r_t, c_t] = color_t
+        #     if not np.array_equal(pred_t, out_t):
+        #         minority_line_works = False
+        #         break
+        # if minority_line_works:
         #     result = test_input.copy()
         #     found = find_minority_color_pixel(test_input)
         #     if found:
         #         color, (r, c) = found
         #         result[:r, c] = color
         #         return [result]
-        # Fast path: minority pixel draws line upward
-        # Try it on training and verify before committing
-        minority_line_works = True
-        for arcset in training_sets:
-            inp_t = arcset.get_input_data().data()
-            out_t = arcset.get_output_data().data()
-            if inp_t.shape != out_t.shape:
-                minority_line_works = False
-                break
-            found_t = find_minority_color_pixel(inp_t)
-            if not found_t:
-                minority_line_works = False
-                break
-            color_t, (r_t, c_t) = found_t
-            pred_t = inp_t.copy()
-            pred_t[:r_t, c_t] = color_t
-            if not np.array_equal(pred_t, out_t):
-                minority_line_works = False
-                break
-        if minority_line_works:
-            result = test_input.copy()
-            found = find_minority_color_pixel(test_input)
-            if found:
-                color, (r, c) = found
-                result[:r, c] = color
+        # Fast path: minority pixel draws line in open direction
+        # Fast path: minority pixel draws line in open direction
+        if detect_minority_pixel_line(training_sets):
+            result_info = find_minority_line_direction(test_input)
+            if result_info:
+                color, r, c, direction = result_info
+                result = test_input.copy()
+                rows, cols = test_input.shape
+                dr = {'up': -1, 'down': 1, 'left': 0, 'right': 0}[direction]
+                dc = {'up': 0, 'down': 0, 'left': -1, 'right': 1}[direction]
+                rr, cc = r + dr, c + dc
+                while 0 <= rr < rows and 0 <= cc < cols:
+                    if test_input[rr, cc] == 0:
+                        result[rr, cc] = color
+                    rr += dr
+                    cc += dc
                 return [result]
 
         # Fast path: 4-fold tiling

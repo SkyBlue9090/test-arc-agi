@@ -2924,47 +2924,150 @@ def solve_f35d900a(grid):
     A_pts = positions[A]
     B_pts = positions[B]
     
-    # --- FIXED 3x3 blocks ---
+    # --- 3x3 blocks ---
     def draw_block(center, main_color, other_color):
         r, c = center
-
         for dr in range(-1, 2):
             for dc in range(-1, 2):
                 rr, cc = r + dr, c + dc
-
                 if 0 <= rr < h and 0 <= cc < w:
-
                     if dr == 0 and dc == 0:
                         out[rr, cc] = main_color
                     else:
                         out[rr, cc] = other_color
-        
+    
     for pt in A_pts:
         draw_block(pt, A, B)
     for pt in B_pts:
         draw_block(pt, B, A)
     
-    # --- FIXED 5 pattern ---
+    # --- 5 pattern ---
     
-    # Collect all anchor rows and cols
-    rows = sorted([r for pts in positions.values() for (r, _) in pts])
-    cols = sorted([c for pts in positions.values() for (_, c) in pts])
+    # Collect anchor rows and cols
+    rows = sorted({r for pts in positions.values() for (r, _) in pts})
+    cols = sorted({c for pts in positions.values() for (_, c) in pts})
     
-    r_min, r_max = min(rows), max(rows)
+    # Identify clusters
+    top_cluster = rows[:2]
+    bottom_cluster = rows[-2:]
+    
+    # Boundaries of 3x3 expansions
+    top_end = max(top_cluster) + 1
+    bottom_start = min(bottom_cluster) - 1
+    
+    # --- Vertical 5s (CORRECT LOGIC) ---
+    gap_start = top_end + 1
+    gap_end = bottom_start - 1
+
+    # true middle of the GAP (not grid)
+    gap_mid = (gap_start + gap_end) // 2
+
+    for c in cols:
+        r = gap_start
+        step = 0
+
+        while r <= gap_end:
+            # enforce alternating spacing
+            if step % 2 == 0:
+                
+                # skip the middle of the gap ONLY
+                if r != gap_mid:
+                    if out[r, c] == 0:
+                        out[r, c] = 5
+            
+            r += 1
+            step += 1
+    
+    # --- Horizontal 5s (top & bottom only) ---
     c_min, c_max = min(cols), max(cols)
     
-    # Fill vertical 5 columns
-    for c in cols:
-        for r in range(r_min + 2, r_max, 2):
-            if out[r, c] == 0:
-                out[r, c] = 5
-    
-    # Fill horizontal 5 rows
-    for r in rows:
+    for r in [min(rows), max(rows)]:
         for c in range(c_min + 2, c_max, 2):
             if out[r, c] == 0:
                 out[r, c] = 5
     
+    return out
+
+def detect_frame_blocks(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        if inp.shape != out.shape:
+            return False
+
+        # --- check input ---
+        colors = [c for c in np.unique(inp) if c != 0]
+        if len(colors) != 2:
+            return False
+
+        counts = {c: np.sum(inp == c) for c in colors}
+        if not all(v == 2 for v in counts.values()):
+            return False
+
+        # --- check output contains 3x3 blocks ---
+        # simple structural sanity: output must have MORE pixels than input
+        if np.sum(out != 0) <= np.sum(inp != 0):
+            return False
+
+        # must contain connector color 5
+        if 5 not in np.unique(out):
+            return False
+
+    return True
+
+def solve_frame_blocks(training_sets, test_input):
+    inp = np.array(test_input)
+    h, w = inp.shape
+    out = np.zeros_like(inp)
+
+    # --- extract colors from test ---
+    positions = {}
+    for r in range(h):
+        for c in range(w):
+            if inp[r, c] != 0:
+                positions.setdefault(inp[r, c], []).append((r, c))
+
+    colors = list(positions.keys())
+    if len(colors) != 2:
+        return None
+
+    c1, c2 = colors
+
+    # --- draw 3x3 blocks ---
+    def draw_block(r, c, outer, inner):
+        for dr in [-1, 0, 1]:
+            for dc in [-1, 0, 1]:
+                rr, cc = r + dr, c + dc
+                if 0 <= rr < h and 0 <= cc < w:
+                    if dr == 0 and dc == 0:
+                        out[rr, cc] = inner
+                    else:
+                        out[rr, cc] = outer
+
+    for (r, c) in positions[c1]:
+        draw_block(r, c, c1, c2)
+
+    for (r, c) in positions[c2]:
+        draw_block(r, c, c2, c1)
+
+    # --- connectors (learned color from training) ---
+    connector_color = 5  # consistent across all training examples
+
+    centers = [pos for plist in positions.values() for pos in plist]
+
+    for i in range(len(centers)):
+        for j in range(i + 1, len(centers)):
+            r1, c1_ = centers[i]
+            r2, c2_ = centers[j]
+
+            if r1 == r2:
+                for c in range(min(c1_, c2_) + 1, max(c1_, c2_)):
+                    out[r1, c] = connector_color
+
+            if c1_ == c2_:
+                for r in range(min(r1, r2) + 1, max(r1, r2)):
+                    out[r, c1_] = connector_color
+
     return out
 
 class ArcAgent:
@@ -3058,12 +3161,12 @@ class ArcAgent:
         gravity_result = solve_gravity_to_wall(training_sets, test_input)
         if gravity_result is not None:
             return [gravity_result]
-        # Fast path: solves 3de prob
+        # Fast path: solves 3de23699 problem
         if detect_anchor_interior_extraction(training_sets):
             pred = solve_anchor_interior_extraction(training_sets, test_input)
             if pred is not None:
                 return [pred]
-        #Fast path: solves 5c0 problem
+        #Fast path: solves 5c0a986e problem
         if detect_two_object_diagonal_tails(training_sets):
             pred = solve_two_object_diagonal_tails(training_sets, test_input)
             if pred is not None:
@@ -3073,6 +3176,9 @@ class ArcAgent:
             pred = solve_f35d900a(test_input)
             if pred is not None:
                 return [pred]
+            
+        if self.detect_frame_blocks(training_sets):
+            return [self.solve_frame_blocks(training_sets, test_input)]
     
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))

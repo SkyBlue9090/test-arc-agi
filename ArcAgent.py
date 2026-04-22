@@ -3098,15 +3098,13 @@ class ArcAgent:
 
         # Fast path: staircase fill
         if detect_staircase_pattern(training_sets):
-            # Learn everything from training output, not test input
-            ref_out = training_sets[0].get_output_data().data()
-            rows, cols = ref_out.shape
-            vals = ref_out[ref_out != 0]
-            if len(vals) > 0:
-                unique, counts = np.unique(vals, return_counts=True)
-                color = int(unique[np.argmax(counts)])
-                row_widths = [int(np.sum(ref_out[r] != 0)) for r in range(rows)]
-                start_w = min(row_widths)
+            src_row = test_input[0]
+            cols = len(src_row)
+            nonzero_vals = src_row[src_row != 0]
+            if len(nonzero_vals) > 0:
+                color = int(nonzero_vals[0])
+                start_w = int(np.sum(src_row != 0))
+                rows = cols // 2
                 result = np.zeros((rows, cols), dtype=test_input.dtype)
                 for r in range(rows):
                     w = min(start_w + r, cols)

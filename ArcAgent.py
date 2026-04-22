@@ -3063,7 +3063,7 @@ class ArcAgent:
             pred = solve_anchor_interior_extraction(training_sets, test_input)
             if pred is not None:
                 return [pred]
-        #Fast path: solve 5c0 prob
+        #Fast path: solves 5c0 problem
         if detect_two_object_diagonal_tails(training_sets):
             pred = solve_two_object_diagonal_tails(training_sets, test_input)
             if pred is not None:

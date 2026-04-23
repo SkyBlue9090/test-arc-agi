@@ -712,34 +712,6 @@ def is_row_fill_problem(training_sets):
 
     return True
 
-def detect_single_pixel_move(training_sets):
-    """If each example has exactly 2 nonzero pixels and one moves to a new location."""
-    offsets = []
-    for arcset in training_sets:
-        inp = arcset.get_input_data().data()
-        out = arcset.get_output_data().data()
-        in_pts = list(zip(*np.where(inp != 0)))
-        out_pts = list(zip(*np.where(out != 0)))
-        if len(in_pts) != len(out_pts):
-            return None
-        # find which pixel moved
-        in_set = set(map(tuple, in_pts))
-        out_set = set(map(tuple, out_pts))
-        moved_from = in_set - out_set
-        moved_to = out_set - in_set
-        if len(moved_from) != 1 or len(moved_to) != 1:
-            return None
-        fr = list(moved_from)[0]
-        to = list(moved_to)[0]
-        offsets.append((to[0]-fr[0], to[1]-fr[1], inp[fr[0], fr[1]], inp[fr[0], fr[1]]))
-    # check consistent
-    drs = set(o[0] for o in offsets)
-    dcs = set(o[1] for o in offsets)
-    if len(drs)==1 and len(dcs)==1:
-        return list(drs)[0], list(dcs)[0]
-    return None
-
-
 class Transformation:
     """
     Represents a single atomic transformation that can be applied to a grid
@@ -1599,12 +1571,105 @@ def detect_single_pixel_move(training_sets):
             return None
         fr = list(moved_from)[0]
         to = list(moved_to)[0]
+        # Verify the color is preserved
+        if inp[fr[0], fr[1]] != inp[to[0], to[1]] if (to[0], to[1]) in in_pts else True:
+            pass  # color check not always possible
         offsets.append((to[0] - fr[0], to[1] - fr[1]))
     if not offsets:
         return None
+    # All offsets must be identical
     if len(set(offsets)) == 1:
+        # Verify offset actually works on all training examples
+        dr, dc = offsets[0]
+        for arcset in training_sets:
+            inp = arcset.get_input_data().data()
+            out = arcset.get_output_data().data()
+            in_pts = set(map(tuple, np.argwhere(inp != 0).tolist()))
+            out_pts = set(map(tuple, np.argwhere(out != 0).tolist()))
+            moved_from = in_pts - out_pts
+            if not moved_from:
+                return None
+            fr = list(moved_from)[0]
+            expected_to = (fr[0] + dr, fr[1] + dc)
+            if expected_to not in out_pts:
+                return None
         return offsets[0]
     return None
+
+def detect_move_toward_anchor(training_sets):
+    """
+    Detects: color 3 moves one step toward color 4 (anchor stays fixed).
+    Strictly validates every training example.
+    """
+    mover_color = None
+    anchor_color = None
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+        if inp.shape != out.shape:
+            return None
+
+        # Find all nonzero positions in input and output
+        in_pts = set(map(tuple, np.argwhere(inp != 0).tolist()))
+        out_pts = set(map(tuple, np.argwhere(out != 0).tolist()))
+
+        if len(in_pts) != len(out_pts):
+            return None
+
+        moved_from = in_pts - out_pts
+        moved_to = out_pts - in_pts
+
+        # Allow zero moves (anchor-only examples where 3 is already adjacent)
+        if len(moved_from) == 0 and len(moved_to) == 0:
+            continue
+
+        if len(moved_from) != 1 or len(moved_to) != 1:
+            return None
+
+        fr = list(moved_from)[0]
+        to = list(moved_to)[0]
+        this_mover_color = int(inp[fr[0], fr[1]])
+
+        # The moved-to cell must be empty in the input
+        if inp[to[0], to[1]] != 0:
+            return None
+
+        # Find anchor: stationary nonzero pixel with different color
+        stationary = in_pts & out_pts
+        anchor_candidates = [
+            (r, c) for (r, c) in stationary
+            if int(inp[r, c]) != this_mover_color
+        ]
+        if len(anchor_candidates) != 1:
+            return None
+
+        ar, ac = anchor_candidates[0]
+        this_anchor_color = int(inp[ar, ac])
+
+        # Verify anchor didn't change color
+        if int(out[ar, ac]) != this_anchor_color:
+            return None
+
+        # Verify the move is exactly one step toward the anchor
+        dr_to_anchor = ar - fr[0]
+        dc_to_anchor = ac - fr[1]
+        step_r = (1 if dr_to_anchor > 0 else -1 if dr_to_anchor < 0 else 0)
+        step_c = (1 if dc_to_anchor > 0 else -1 if dc_to_anchor < 0 else 0)
+        actual_dr = to[0] - fr[0]
+        actual_dc = to[1] - fr[1]
+
+        if (actual_dr, actual_dc) != (step_r, step_c):
+            return None
+
+        # Check consistency
+        if mover_color is None:
+            mover_color = this_mover_color
+            anchor_color = this_anchor_color
+        elif mover_color != this_mover_color or anchor_color != this_anchor_color:
+            return None
+
+    return (mover_color, anchor_color) if mover_color is not None else None
 
 def detect_color_mapping(training_sets):
     global_mapping = {}
@@ -3206,6 +3271,32 @@ class ArcAgent:
             (arcset.get_input_data().data(), arcset.get_output_data().data())
             for arcset in training_sets
         ]
+        # temporary diagonistics for debugging
+        toward_anchor = detect_move_toward_anchor(training_sets)
+        print(f"DEBUG toward_anchor: {toward_anchor}")
+        shift_result = detect_pure_shift(training_sets)
+        print(f"DEBUG shift_result: {shift_result}")
+        # Fast path: move toward anchor
+        toward_anchor = detect_move_toward_anchor(training_sets)
+        print(f"DEBUG about to check toward_anchor: {toward_anchor}")
+        if toward_anchor is not None:
+            print("DEBUG entered toward_anchor block")
+            mover_color, anchor_color = toward_anchor
+            mover_pts = np.argwhere(test_input == mover_color)
+            anchor_pts_test = np.argwhere(test_input == anchor_color)
+            #print(f"DEBUG2 mover_pts shape: {mover_pts.shape}, anchor shape: {anchor_pts_test.shape}")
+            if len(mover_pts) >= 1 and len(anchor_pts_test) >= 1:
+                mr, mc = int(mover_pts[0][0]), int(mover_pts[0][1])
+                ar, ac = int(anchor_pts_test[0][0]), int(anchor_pts_test[0][1])
+                step_r = (1 if ar - mr > 0 else -1 if ar - mr < 0 else 0)
+                step_c = (1 if ac - mc > 0 else -1 if ac - mc < 0 else 0)
+                result = test_input.copy()
+                result[mr, mc] = 0
+                nr, nc = mr + step_r, mc + step_c
+                #print(f"DEBUG3 moving {mover_color} from ({mr},{mc}) to ({nr},{nc})")
+                if 0 <= nr < result.shape[0] and 0 <= nc < result.shape[1]:
+                    result[nr, nc] = mover_color
+                return [result]
         #following fast paths account for milestone D
         #Fast path: if both colors are same/combined make the pixel blank 
         # if blank, combined, make pixel color pink
@@ -3551,32 +3642,34 @@ class ArcAgent:
             dr, dc = shift_result
             return [TransformationLibrary.shift(test_input, dr, dc)]
         
-        # Fast path: single pixel move
-        single_move = detect_single_pixel_move(training_sets)
-        if single_move is not None:
-            dr, dc = single_move
-            # Identify which color moves by examining training data
-            moving_color = None
-            for arcset in training_sets:
-                inp_t = arcset.get_input_data().data()
-                out_t = arcset.get_output_data().data()
-                in_set = set(map(tuple, np.argwhere(inp_t != 0).tolist()))
-                out_set = set(map(tuple, np.argwhere(out_t != 0).tolist()))
-                moved_from = in_set - out_set
-                if moved_from:
-                    fr = list(moved_from)[0]
-                    moving_color = int(inp_t[fr[0], fr[1]])
-                    break
-            result = test_input.copy()
-            if moving_color is not None:
-                pts = np.argwhere(test_input == moving_color)
-                for pt in pts:
-                    r, c = int(pt[0]), int(pt[1])
-                    result[r, c] = 0
-                    nr, nc = r + dr, c + dc
-                    if 0 <= nr < result.shape[0] and 0 <= nc < result.shape[1]:
-                        result[nr, nc] = moving_color
-            return [result]
+    
+        # Fast path: single pixel move (may become obsolete)
+        # single_move = detect_single_pixel_move(training_sets)
+        # if single_move is not None:
+        #     dr, dc = single_move
+        #     moving_color = None
+        #     for arcset in training_sets:
+        #         inp_t = arcset.get_input_data().data()
+        #         out_t = arcset.get_output_data().data()
+        #         in_set = set(map(tuple, np.argwhere(inp_t != 0).tolist()))
+        #         out_set = set(map(tuple, np.argwhere(out_t != 0).tolist()))
+        #         moved_from = in_set - out_set
+        #         if moved_from:
+        #             fr = list(moved_from)[0]
+        #             moving_color = int(inp_t[fr[0], fr[1]])
+        #             break
+        #     result = test_input.copy()
+        #     if moving_color is not None:
+        #         pts = np.argwhere(test_input == moving_color)
+        #         for pt in pts:
+        #             r, c = int(pt[0]), int(pt[1])
+        #             result[r, c] = 0
+        #             nr, nc = r + dr, c + dc
+        #             if 0 <= nr < result.shape[0] and 0 <= nc < result.shape[1]:
+        #                 result[nr, nc] = moving_color
+        #     return [result]
+
+        
 
         # Fast path: staircase fill (bbc9ae5d)
         if detect_staircase_pattern(training_sets):

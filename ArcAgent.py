@@ -3330,6 +3330,81 @@ def solve_closed_loops(training_sets, test_input):
 
     return result
 
+
+def detect_two_dividers_three_segments(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+
+        divider_cols = [
+            c for c in range(inp.shape[1])
+            if np.all(inp[:, c] == 2)
+        ]
+
+        if len(divider_cols) != 2:
+            return False
+
+        c1, c2 = divider_cols
+
+        left_w = c1
+        mid_w = c2 - c1 - 1
+        right_w = inp.shape[1] - c2 - 1
+
+        if not (left_w == mid_w == right_w):
+            return False
+
+    return True
+
+def solve_two_dividers_three_segments(training_sets, test_input):
+    inp = test_input
+
+    # find divider columns
+    divider_cols = [
+        c for c in range(inp.shape[1])
+        if np.all(inp[:, c] == 2)
+    ]
+
+    if len(divider_cols) != 2:
+        return None
+
+    c1, c2 = divider_cols
+
+    left = inp[:, :c1]
+    mid = inp[:, c1 + 1:c2]
+    right = inp[:, c2 + 1:]
+
+    h, w = left.shape
+    out = np.zeros((h, w), dtype=inp.dtype)
+
+    for r in range(h):
+        for c in range(w):
+            vals = [left[r, c], mid[r, c], right[r, c]]
+
+            # remove zeros if possible
+            nonzero = [v for v in vals if v != 0]
+
+            if nonzero:
+                candidates = nonzero
+            else:
+                candidates = vals
+
+            # count frequencies
+            counts = {}
+            for v in candidates:
+                counts[v] = counts.get(v, 0) + 1
+
+            max_count = max(counts.values())
+
+            # all with max frequency
+            best = [v for v in candidates if counts[v] == max_count]
+
+            # tie-break: LEFT > MID > RIGHT
+            for v in [left[r, c], mid[r, c], right[r, c]]:
+                if v in best:
+                    out[r, c] = v
+                    break
+
+    return out
+
 class ArcAgent:
     def __init__(self):
         """
@@ -3493,6 +3568,11 @@ class ArcAgent:
         if color_map is not None:
             pred = solve_closed_loops(training_sets, test_input)
             return [pred]
+        # Fast path: two divider 3-panel merge ---
+        if detect_two_dividers_three_segments(training_sets):
+            pred = solve_two_dividers_three_segments(training_sets, test_input)
+            if pred is not None:
+                return [pred]
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

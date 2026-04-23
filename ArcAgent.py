@@ -3186,47 +3186,6 @@ def solve_frame_blocks(training_sets, test_input):
                         out[r, c1] = connector_color
     return out
 
-
-
-def is_closed_loop(grid, obj_pixels):
-    obj_set = set(obj_pixels)
-    color = grid[obj_pixels[0][0], obj_pixels[0][1]]
-
-    for r, c in obj_pixels:
-        neighbors = 0
-
-        for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
-            nr, nc = r + dr, c + dc
-            if (nr, nc) in obj_set:
-                neighbors += 1
-
-        # Loop condition: exactly 2 neighbors
-        if neighbors != 2:
-            return False
-
-    return True
-
-def detect_closed_loops(training_sets):
-    for arcset in training_sets:
-        inp = arcset.get_input_data().data()
-        out = arcset.get_output_data().data()
-
-        objects = find_objects_by_color(inp)
-
-        found_loop = False
-
-        for obj in objects:
-            if is_closed_loop(inp, obj):
-                found_loop = True
-                for r, c in obj:
-                    if out[r, c] != 8:
-                        return False
-
-        if not found_loop:
-            return False
-
-    return True
-
 def get_outside(grid):
     rows, cols = grid.shape
     visited = set()
@@ -3317,20 +3276,164 @@ def expand_to_full_loops(grid, core_pixels):
 
     return visited
 
+def is_closed_loop(grid, obj):
+    rows, cols = grid.shape
+
+    mask = np.zeros_like(grid, dtype=bool)
+    for r, c in obj:
+        mask[r, c] = True
+
+    visited = np.zeros_like(grid, dtype=bool)
+    from collections import deque
+    q = deque()
+
+    # Flood fill from borders (non-object cells)
+    for r in range(rows):
+        for c in range(cols):
+            if (r in [0, rows-1] or c in [0, cols-1]) and not mask[r, c]:
+                visited[r, c] = True
+                q.append((r, c))
+
+    while q:
+        r, c = q.popleft()
+        for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
+            nr, nc = r+dr, c+dc
+            if 0 <= nr < rows and 0 <= nc < cols:
+                if not visited[nr, nc] and not mask[nr, nc]:
+                    visited[nr, nc] = True
+                    q.append((nr, nc))
+
+    # If any non-object cell is unreachable → enclosed
+    for r in range(rows):
+        for c in range(cols):
+            if not mask[r, c] and not visited[r, c]:
+                return True
+
+    return False
+
+def detect_closed_loop_recolor(training_sets):
+    import numpy as np
+
+    color_map = {}
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        # Must change
+        if np.array_equal(inp, out):
+            return None
+
+        vals, counts = np.unique(inp, return_counts=True)
+        if len(vals) < 2:
+            return None
+
+        bg_color = vals[np.argmax(counts)]
+        obj_colors = [v for v in vals if v != bg_color]
+
+        # EXACTLY one object color
+        if len(obj_colors) != 1:
+            return None
+
+        obj_color = obj_colors[0]
+
+        # Must introduce exactly one new color
+        in_colors = set(np.unique(inp))
+        out_colors = set(np.unique(out))
+        new_colors = out_colors - in_colors
+
+        if len(new_colors) != 1:
+            return None
+
+        new_color = list(new_colors)[0]
+
+        # Must be consistent mapping
+        if obj_color in color_map and color_map[obj_color] != new_color:
+            return None
+
+        color_map[obj_color] = new_color
+
+        # --- CRITICAL: ensure at least one closed loop exists ---
+        objects = find_objects((inp == obj_color).astype(int))
+
+        if not any(is_closed_loop(inp, obj) for obj in objects):
+            return None
+
+    return color_map
+
+def learn_color_map(training_sets):
+    import numpy as np
+
+    color_map = {}
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        vals, counts = np.unique(inp, return_counts=True)
+        bg_color = vals[np.argmax(counts)]
+        obj_colors = [v for v in vals if v != bg_color]
+
+        if len(obj_colors) != 1:
+            return None
+
+        obj_color = obj_colors[0]
+
+        # find what color replaced it
+        in_colors = set(np.unique(inp))
+        out_colors = set(np.unique(out))
+
+        new_colors = out_colors - in_colors
+
+        if len(new_colors) != 1:
+            return None
+
+        new_color = list(new_colors)[0]
+
+        if obj_color in color_map and color_map[obj_color] != new_color:
+            return None
+
+        color_map[obj_color] = new_color
+
+    return color_map
+
 def solve_closed_loops(training_sets, test_input):
-    result = test_input.copy()
+    import numpy as np
 
-    core_pixels = get_cycle_pixels(test_input)
-
-    if not core_pixels:
+    color_map = learn_color_map(training_sets)
+    if color_map is None:
         return None
 
-    loop_pixels = expand_to_full_loops(test_input, core_pixels)
+    result = test_input.copy()
 
-    for r, c in loop_pixels:
-        result[r, c] = 8
+    # determine object color from learned map
+    obj_color = list(color_map.keys())[0]
+    new_color = color_map[obj_color]
+
+    # get connected components
+    objects = find_objects((test_input == obj_color).astype(int))
+
+    for obj in objects:
+        if is_closed_loop(test_input, obj):
+            for r, c in obj:
+                result[r, c] = new_color
 
     return result
+
+# def solve_closed_loops(training_sets, test_input):
+#     result = test_input.copy()
+
+#     core_pixels = get_cycle_pixels(test_input)
+
+#     if not core_pixels:
+#         return None
+
+#     loop_pixels = expand_to_full_loops(test_input, core_pixels)
+
+#     for r, c in loop_pixels:
+#         result[r, c] = 8
+
+#     return result
 
 class ArcAgent:
     def __init__(self):
@@ -3490,8 +3593,13 @@ class ArcAgent:
                         col_idx += 1
                 return [result]
         # Fast path: Closed loop recolor (Milestone C)
-        pred = solve_closed_loops(training_sets, test_input)
-        if pred is not None:
+        # pred = solve_closed_loops(training_sets, test_input)
+        # if pred is not None:
+        #     return [pred]
+        color_map = detect_closed_loop_recolor(training_sets)
+
+        if color_map is not None:
+            pred = solve_closed_loops(training_sets, test_input)
             return [pred]
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))

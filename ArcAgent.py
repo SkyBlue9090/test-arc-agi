@@ -2975,7 +2975,7 @@ def solve_two_object_diagonal_tails(training_sets, test_input):
         min_c = min(c for r, c in obj)
         max_c = max(c for r, c in obj)
 
-        # ✅ correct anchor corner
+        # correct anchor corner
         if dr == -1 and dc == -1:
             r, c = min_r, min_c   # top-left
         elif dr == +1 and dc == +1:
@@ -3308,7 +3308,7 @@ class ArcAgent:
             pred = solve_anchor_interior_extraction(training_sets, test_input)
             if pred is not None:
                 return [pred]
-        #Fast path: solves 5c0a986e problem
+        #Fast path: solves 5c0a986e problem 
         if detect_two_object_diagonal_tails(training_sets):
             pred = solve_two_object_diagonal_tails(training_sets, test_input)
             if pred is not None:
@@ -3657,7 +3657,6 @@ class ArcAgent:
         #         color, (r, c) = found
         #         result[:r, c] = color
         #         return [result]
-        # Fast path: minority pixel draws line in open direction
         # Fast path: minority pixel draws line in open direction
         if detect_minority_pixel_line(training_sets):
             result_info = find_minority_line_direction(test_input)

@@ -3104,86 +3104,126 @@ def detect_frame_blocks(training_sets):
     for arcset in training_sets:
         inp = arcset.get_input_data().data()
         out = arcset.get_output_data().data()
+
         if inp.shape != out.shape:
             return False
 
-        # --- check input ---
-        colors = [c for c in np.unique(inp) if c != 0]
-        if len(colors) != 2:
+        pts = [(r, c, inp[r, c])
+               for r in range(inp.shape[0])
+               for c in range(inp.shape[1])
+               if inp[r, c] != 0]
+
+        # must be exactly 4 points
+        if len(pts) != 4:
             return False
 
-        counts = {c: np.sum(inp == c) for c in colors}
-        if not all(v == 2 for v in counts.values()):
+        ys = sorted({r for r, _, _ in pts})
+        xs = sorted({c for _, c, _ in pts})
+
+        if len(ys) != 2 or len(xs) != 2:
             return False
 
-        # --- check output contains 3x3 blocks ---
-        # simple structural sanity: output must have MORE pixels than input
-        if np.sum(out != 0) <= np.sum(inp != 0):
+        y1, y2 = ys
+        x1, x2 = xs
+
+        by_pos = {(r, c): col for r, c, col in pts}
+
+        corners = [(y1, x1), (y1, x2), (y2, x1), (y2, x2)]
+        if any(p not in by_pos for p in corners):
             return False
 
-        # must contain connector color 5
-        if 5 not in np.unique(out):
+        c_tl = by_pos[(y1, x1)]
+        c_tr = by_pos[(y1, x2)]
+        c_bl = by_pos[(y2, x1)]
+        c_br = by_pos[(y2, x2)]
+
+        # diagonal symmetry
+        if not (c_tl == c_br and c_tr == c_bl and c_tl != c_tr):
             return False
 
     return True
 
 def solve_frame_blocks(training_sets, test_input):
-    inp = np.array(test_input)
-    h, w = inp.shape
-    out = np.zeros_like(inp)
+    import numpy as np
 
-    # --- extract colors from test ---
-    positions = {}
-    for r in range(h):
-        for c in range(w):
-            if inp[r, c] != 0:
-                positions.setdefault(inp[r, c], []).append((r, c))
+    grid = np.array(test_input)
+    h, w = grid.shape
 
-    colors = list(positions.keys())
-    if len(colors) != 2:
+    pts = [(r, c, grid[r, c])
+           for r in range(h)
+           for c in range(w)
+           if grid[r, c] != 0]
+
+    if len(pts) != 4:
         return None
 
-    c1, c2 = colors
+    ys = sorted({r for r, _, _ in pts})
+    xs = sorted({c for _, c, _ in pts})
+
+    if len(ys) != 2 or len(xs) != 2:
+        return None
+
+    y1, y2 = ys
+    x1, x2 = xs
+
+    by_pos = {(r, c): col for r, c, col in pts}
+
+    corners = [(y1, x1), (y1, x2), (y2, x1), (y2, x2)]
+    if any(p not in by_pos for p in corners):
+        return None
+
+    c_tl = by_pos[(y1, x1)]
+    c_tr = by_pos[(y1, x2)]
+    c_bl = by_pos[(y2, x1)]
+    c_br = by_pos[(y2, x2)]
+
+    if not (c_tl == c_br and c_tr == c_bl and c_tl != c_tr):
+        return None
+
+    # must have room
+    if y1 - 1 < 0 or y2 + 1 >= h or x1 - 1 < 0 or x2 + 1 >= w:
+        return None
+
+    if y2 - y1 < 4 or x2 - x1 < 4:
+        return None
+
+    out = grid.copy()
+
+    other = {c_tl: c_tr, c_tr: c_tl}
 
     # --- draw 3x3 blocks ---
-    def draw_block(r, c, main_color, other_color):
-        for dr in [-1, 0, 1]:
-            for dc in [-1, 0, 1]:
+    for r, c, col in pts:
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
                 rr, cc = r + dr, c + dc
-                if 0 <= rr < h and 0 <= cc < w:
-                    if dr == 0 and dc == 0:
-                        out[rr, cc] = main_color      # FIX
-                    else:
-                        out[rr, cc] = other_color     # FIX
+                out[rr, cc] = col if (dr == 0 and dc == 0) else other[col]
 
-    for (r, c) in positions[c1]:
-        draw_block(r, c, c1, c2)
+    # --- connectors ---
+    MARK = 5
+    OFFSETS = (1, 3)
 
-    for (r, c) in positions[c2]:
-        draw_block(r, c, c2, c1)
+    # horizontal edges
+    for y in (y1, y2):
+        for off in OFFSETS:
+            a = x1 + 1 + off
+            if a < x2 - 1:
+                out[y, a] = MARK
 
-    # --- connectors (learned color from training) ---
-    connector_color = 5
-    centers = [pos for plist in positions.values() for pos in plist]
+            b = x2 - 1 - off
+            if b > x1 + 1:
+                out[y, b] = MARK
 
-    for i in range(len(centers)):
-        for j in range(i + 1, len(centers)):
-            r1, c1 = centers[i]
-            r2, c2 = centers[j]
+    # vertical edges
+    for x in (x1, x2):
+        for off in OFFSETS:
+            a = y1 + 1 + off
+            if a < y2 - 1:
+                out[a, x] = MARK
 
-            # Same row
-            if r1 == r2:
-                step = 2
-                for c in range(min(c1, c2) + 1, max(c1, c2), step):
-                    if out[r1, c] == 0:
-                        out[r1, c] = connector_color
+            b = y2 - 1 - off
+            if b > y1 + 1:
+                out[b, x] = MARK
 
-            # Same column
-            elif c1 == c2:
-                step = 2
-                for r in range(min(r1, r2) + 1, max(r1, r2), step):
-                    if out[r, c1] == 0:
-                        out[r, c1] = connector_color
     return out
 
 def is_closed_loop(grid, obj):

@@ -3186,6 +3186,152 @@ def solve_frame_blocks(training_sets, test_input):
                         out[r, c1] = connector_color
     return out
 
+
+
+def is_closed_loop(grid, obj_pixels):
+    obj_set = set(obj_pixels)
+    color = grid[obj_pixels[0][0], obj_pixels[0][1]]
+
+    for r, c in obj_pixels:
+        neighbors = 0
+
+        for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
+            nr, nc = r + dr, c + dc
+            if (nr, nc) in obj_set:
+                neighbors += 1
+
+        # Loop condition: exactly 2 neighbors
+        if neighbors != 2:
+            return False
+
+    return True
+
+def detect_closed_loops(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        objects = find_objects_by_color(inp)
+
+        found_loop = False
+
+        for obj in objects:
+            if is_closed_loop(inp, obj):
+                found_loop = True
+                for r, c in obj:
+                    if out[r, c] != 8:
+                        return False
+
+        if not found_loop:
+            return False
+
+    return True
+
+def get_outside(grid):
+    rows, cols = grid.shape
+    visited = set()
+    stack = []
+
+    # Start from borders
+    for r in range(rows):
+        for c in [0, cols-1]:
+            if grid[r, c] == 9:
+                stack.append((r, c))
+    for c in range(cols):
+        for r in [0, rows-1]:
+            if grid[r, c] == 9:
+                stack.append((r, c))
+
+    while stack:
+        r, c = stack.pop()
+        if (r, c) in visited:
+            continue
+        if not (0 <= r < rows and 0 <= c < cols):
+            continue
+        if grid[r, c] != 9:
+            continue
+
+        visited.add((r, c))
+
+        for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
+            stack.append((r+dr, c+dc))
+
+    return visited  # reachable background
+
+def get_enclosed_background(grid):
+    outside = get_outside(grid)
+    rows, cols = grid.shape
+
+    enclosed = set()
+
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r, c] == 9 and (r, c) not in outside:
+                enclosed.add((r, c))
+
+    return enclosed
+
+
+def get_cycle_pixels(grid):
+    rows, cols = grid.shape
+
+    enclosed = get_enclosed_background(grid)
+
+    cycle_pixels = set()
+
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r, c] != 1:
+                continue
+
+            # Check if adjacent to enclosed background
+            for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
+                nr, nc = r + dr, c + dc
+                if (nr, nc) in enclosed:
+                    cycle_pixels.add((r, c))
+                    break
+
+    return cycle_pixels
+
+def expand_to_full_loops(grid, core_pixels):
+    rows, cols = grid.shape
+    visited = set(core_pixels)
+    stack = list(core_pixels)
+
+    while stack:
+        r, c = stack.pop()
+
+        for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
+            nr, nc = r + dr, c + dc
+
+            if not (0 <= nr < rows and 0 <= nc < cols):
+                continue
+
+            if (nr, nc) in visited:
+                continue
+
+            # Only expand through same color (1)
+            if grid[nr, nc] == 1:
+                visited.add((nr, nc))
+                stack.append((nr, nc))
+
+    return visited
+
+def solve_closed_loops(training_sets, test_input):
+    result = test_input.copy()
+
+    core_pixels = get_cycle_pixels(test_input)
+
+    if not core_pixels:
+        return None
+
+    loop_pixels = expand_to_full_loops(test_input, core_pixels)
+
+    for r, c in loop_pixels:
+        result[r, c] = 8
+
+    return result
+
 class ArcAgent:
     def __init__(self):
         """
@@ -3343,6 +3489,10 @@ class ArcAgent:
                             result[r, col_idx] = color
                         col_idx += 1
                 return [result]
+        # Fast path: Closed loop recolor (Milestone C)
+        pred = solve_closed_loops(training_sets, test_input)
+        if pred is not None:
+            return [pred]
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

@@ -1554,48 +1554,6 @@ def detect_pure_shift(training_sets):
                 return (dr, dc)
     return None
 
-
-def detect_single_pixel_move(training_sets):
-    """Detects if a single colored pixel moves by a consistent offset across all examples."""
-    offsets = []
-    for arcset in training_sets:
-        inp = arcset.get_input_data().data()
-        out = arcset.get_output_data().data()
-        if inp.shape != out.shape:
-            return None
-        in_pts = set(map(tuple, np.argwhere(inp != 0).tolist()))
-        out_pts = set(map(tuple, np.argwhere(out != 0).tolist()))
-        moved_from = in_pts - out_pts
-        moved_to = out_pts - in_pts
-        if len(moved_from) != 1 or len(moved_to) != 1:
-            return None
-        fr = list(moved_from)[0]
-        to = list(moved_to)[0]
-        # Verify the color is preserved
-        if inp[fr[0], fr[1]] != inp[to[0], to[1]] if (to[0], to[1]) in in_pts else True:
-            pass  # color check not always possible
-        offsets.append((to[0] - fr[0], to[1] - fr[1]))
-    if not offsets:
-        return None
-    # All offsets must be identical
-    if len(set(offsets)) == 1:
-        # Verify offset actually works on all training examples
-        dr, dc = offsets[0]
-        for arcset in training_sets:
-            inp = arcset.get_input_data().data()
-            out = arcset.get_output_data().data()
-            in_pts = set(map(tuple, np.argwhere(inp != 0).tolist()))
-            out_pts = set(map(tuple, np.argwhere(out != 0).tolist()))
-            moved_from = in_pts - out_pts
-            if not moved_from:
-                return None
-            fr = list(moved_from)[0]
-            expected_to = (fr[0] + dr, fr[1] + dc)
-            if expected_to not in out_pts:
-                return None
-        return offsets[0]
-    return None
-
 def detect_move_toward_anchor(training_sets):
     """
     Detects: color 3 moves one step toward color 4 (anchor stays fixed).
@@ -3641,35 +3599,6 @@ class ArcAgent:
         if shift_result is not None:
             dr, dc = shift_result
             return [TransformationLibrary.shift(test_input, dr, dc)]
-        
-    
-        # Fast path: single pixel move (may become obsolete)
-        # single_move = detect_single_pixel_move(training_sets)
-        # if single_move is not None:
-        #     dr, dc = single_move
-        #     moving_color = None
-        #     for arcset in training_sets:
-        #         inp_t = arcset.get_input_data().data()
-        #         out_t = arcset.get_output_data().data()
-        #         in_set = set(map(tuple, np.argwhere(inp_t != 0).tolist()))
-        #         out_set = set(map(tuple, np.argwhere(out_t != 0).tolist()))
-        #         moved_from = in_set - out_set
-        #         if moved_from:
-        #             fr = list(moved_from)[0]
-        #             moving_color = int(inp_t[fr[0], fr[1]])
-        #             break
-        #     result = test_input.copy()
-        #     if moving_color is not None:
-        #         pts = np.argwhere(test_input == moving_color)
-        #         for pt in pts:
-        #             r, c = int(pt[0]), int(pt[1])
-        #             result[r, c] = 0
-        #             nr, nc = r + dr, c + dc
-        #             if 0 <= nr < result.shape[0] and 0 <= nc < result.shape[1]:
-        #                 result[nr, nc] = moving_color
-        #     return [result]
-
-        
 
         # Fast path: staircase fill (bbc9ae5d)
         if detect_staircase_pattern(training_sets):

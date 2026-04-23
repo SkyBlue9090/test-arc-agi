@@ -2996,109 +2996,6 @@ def solve_two_object_diagonal_tails(training_sets, test_input):
 
     return result
 
-def detect_f35d900a(grid):
-    import numpy as np
-    
-    vals = grid[grid != 0]
-    
-    # Must have exactly 4 colored pixels
-    if len(vals) != 4:
-        return False
-    
-    unique, counts = np.unique(vals, return_counts=True)
-    
-    # Must be exactly 2 colors, each appearing twice
-    if len(unique) != 2:
-        return False
-    
-    if not all(c == 2 for c in counts):
-        return False
-    
-    return True
-
-def solve_f35d900a(grid):
-    import numpy as np
-    
-    h, w = grid.shape
-    out = np.zeros_like(grid)
-    
-    # Get positions by color
-    positions = {}
-    for r in range(h):
-        for c in range(w):
-            val = grid[r, c]
-            if val != 0:
-                positions.setdefault(val, []).append((r, c))
-    
-    colors = list(positions.keys())
-    A, B = colors[0], colors[1]
-    
-    A_pts = positions[A]
-    B_pts = positions[B]
-    
-    # --- 3x3 blocks ---
-    def draw_block(center, main_color, other_color):
-        r, c = center
-        for dr in range(-1, 2):
-            for dc in range(-1, 2):
-                rr, cc = r + dr, c + dc
-                if 0 <= rr < h and 0 <= cc < w:
-                    if dr == 0 and dc == 0:
-                        out[rr, cc] = main_color
-                    else:
-                        out[rr, cc] = other_color
-    
-    for pt in A_pts:
-        draw_block(pt, A, B)
-    for pt in B_pts:
-        draw_block(pt, B, A)
-    
-    # --- 5 pattern ---
-    
-    # Collect anchor rows and cols
-    rows = sorted({r for pts in positions.values() for (r, _) in pts})
-    cols = sorted({c for pts in positions.values() for (_, c) in pts})
-    
-    # Identify clusters
-    top_cluster = rows[:2]
-    bottom_cluster = rows[-2:]
-    
-    # Boundaries of 3x3 expansions
-    top_end = max(top_cluster) + 1
-    bottom_start = min(bottom_cluster) - 1
-    
-    # --- Vertical 5s (CORRECT LOGIC) ---
-    gap_start = top_end + 1
-    gap_end = bottom_start - 1
-
-    # true middle of the GAP (not grid)
-    gap_mid = (gap_start + gap_end) // 2
-
-    for c in cols:
-        r = gap_start
-        step = 0
-
-        while r <= gap_end:
-            # enforce alternating spacing
-            if step % 2 == 0:
-                
-                # skip the middle of the gap ONLY
-                if r != gap_mid:
-                    if out[r, c] == 0:
-                        out[r, c] = 5
-            
-            r += 1
-            step += 1
-    
-    # --- Horizontal 5s (top & bottom only) ---
-    c_min, c_max = min(cols), max(cols)
-    
-    for r in [min(rows), max(rows)]:
-        for c in range(c_min + 2, c_max, 2):
-            if out[r, c] == 0:
-                out[r, c] = 5
-    
-    return out
 
 def detect_frame_blocks(training_sets):
     for arcset in training_sets:
@@ -3573,12 +3470,7 @@ class ArcAgent:
             if pred is not None:
                 return [pred]
 
-        #Fast paths attempting to solve f35d900a problem (failing)    
-        # if detect_f35d900a(test_input):
-        #     pred = solve_f35d900a(test_input)
-        #     if pred is not None:
-        #         return [pred]
-            
+        #Fast path solves f35d900a problem    
         if detect_frame_blocks(training_sets):
             pred = solve_frame_blocks(training_sets, test_input)
             if pred is not None:

@@ -3412,23 +3412,44 @@ def solve_cyan_red_mirror(inp):
         def apply_reflection(pixels, mode):
             new_pixels = set((r, c) for r, c in pixels)
 
-            if mode == "vert":
-                for r, c in pixels:
-                    new_pixels.add((r, w - 1 - c))
-            else:
-                for r, c in pixels:
-                    new_pixels.add((h - 1 - r, c))
+            for r, c in pixels:
+                if mode == "vert":
+                    rr, cc = r, w - 1 - c
+                else:
+                    rr, cc = h - 1 - r, c
+
+                if 0 <= rr < h and 0 <= cc < w:
+                    # ❗ do NOT allow drawing on cyan
+                    if not cyan_sub[rr, cc]:
+                        new_pixels.add((rr, cc))
 
             return new_pixels
 
 
         def symmetry_score(pixels, mode):
-            pixels = set(pixels)
+            score = 0
 
-            if mode == "vert":
-                return sum((r, w - 1 - c) in pixels for r, c in pixels)
-            else:
-                return sum((h - 1 - r, c) in pixels for r, c in pixels)
+            for r, c in pixels:
+                if mode == "vert":
+                    rr, cc = r, w - 1 - c
+                else:
+                    rr, cc = h - 1 - r, c
+
+                # Must be inside bounds
+                if not (0 <= rr < h and 0 <= cc < w):
+                    continue
+
+                # ❗ CRITICAL: cannot land on cyan
+                if cyan_sub[rr, cc]:
+                    continue
+
+                # reward valid symmetric pair
+                if (rr, cc) in pixels:
+                    score += 2
+                else:
+                    score += 1
+
+            return score
 
 
         # simulate both outcomes

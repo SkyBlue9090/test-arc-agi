@@ -3401,19 +3401,47 @@ def solve_cyan_red_mirror(inp):
 
         h, w = sub.shape
 
-        # def reflect_vertical(pixels):
-        #     return [(r, w-1-c) for r, c in pixels]
+        cyan_sub = (sub == 8)
 
-        # def reflect_horizontal(pixels):
-        #     return [(h-1-r, c) for r, c in pixels]
+        def reflect_vert(pixels):
+            return [(r, w - 1 - c) for r, c in pixels]
 
-        # Determine axis from cyan box bounding shape
-        if w > h:
-            chosen = [(r, w - 1 - c) for r, c in red_positions]  # vertical mirror
-        else:
-            chosen = [(h - 1 - r, c) for r, c in red_positions]  # horizontal mirror
+        def reflect_horiz(pixels):
+            return [(h - 1 - r, c) for r, c in pixels]
 
-        for r, c in chosen:
+        def apply_reflection(pixels, mode):
+            new_pixels = set((r, c) for r, c in pixels)
+
+            if mode == "vert":
+                for r, c in pixels:
+                    new_pixels.add((r, w - 1 - c))
+            else:
+                for r, c in pixels:
+                    new_pixels.add((h - 1 - r, c))
+
+            return new_pixels
+
+
+        def symmetry_score(pixels, mode):
+            pixels = set(pixels)
+
+            if mode == "vert":
+                return sum((r, w - 1 - c) in pixels for r, c in pixels)
+            else:
+                return sum((h - 1 - r, c) in pixels for r, c in pixels)
+
+
+        # simulate both outcomes
+        vert_pixels = apply_reflection(red_positions, "vert")
+        horiz_pixels = apply_reflection(red_positions, "horiz")
+
+        # score based on symmetry completeness
+        score_vert = symmetry_score(vert_pixels, "vert")
+        score_horiz = symmetry_score(horiz_pixels, "horiz")
+
+        chosen_pixels = vert_pixels if score_vert >= score_horiz else horiz_pixels
+
+        for r, c in chosen_pixels:
             if 0 <= r < h and 0 <= c < w:
                 if sub[r, c] != 8:
                     out[rmin + r, cmin + c] = 2

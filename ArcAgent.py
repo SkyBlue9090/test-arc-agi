@@ -3419,7 +3419,7 @@ def solve_cyan_red_mirror(inp):
                     rr, cc = h - 1 - r, c
 
                 if 0 <= rr < h and 0 <= cc < w:
-                    # ❗ do NOT allow drawing on cyan
+                    #  do NOT allow drawing on cyan
                     if not cyan_sub[rr, cc]:
                         new_pixels.add((rr, cc))
 
@@ -3439,7 +3439,7 @@ def solve_cyan_red_mirror(inp):
                 if not (0 <= rr < h and 0 <= cc < w):
                     continue
 
-                # ❗ CRITICAL: cannot land on cyan
+                #  CRITICAL: cannot land on cyan
                 if cyan_sub[rr, cc]:
                     continue
 
@@ -3632,7 +3632,7 @@ class ArcAgent:
             pred = solve_two_dividers_three_segments(training_sets, test_input)
             if pred is not None:
                 return [pred]
-            
+        # Fast path: solves 18419cfa problem    
         if detect_cyan_contains_red_mirror(training_sets):
             pred = solve_cyan_red_mirror(test_input)
             return [pred]

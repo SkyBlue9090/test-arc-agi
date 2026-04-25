@@ -3342,7 +3342,83 @@ def solve_two_dividers_three_segments(training_sets, test_input):
 
     return out
 
+def detect_cyan_contains_red_mirror(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
 
+        # Must contain cyan and red
+        if 8 not in inp or 2 not in inp:
+            return False
+
+        cyan_mask = (inp == 8)
+        objects = find_objects(cyan_mask.astype(int))
+
+        found_valid = False
+
+        for obj in objects:
+            coords = obj  # FIXED
+
+            rs = [r for r, c in coords]
+            cs = [c for r, c in coords]
+
+            rmin, rmax = min(rs), max(rs)
+            cmin, cmax = min(cs), max(cs)
+
+            sub_inp = inp[rmin:rmax+1, cmin:cmax+1]
+            sub_out = out[rmin:rmax+1, cmin:cmax+1]
+
+            if np.any(sub_inp == 2):
+                if np.sum(sub_out == 2) >= np.sum(sub_inp == 2):
+                    found_valid = True
+
+        if not found_valid:
+            return False
+
+    return True
+
+def solve_cyan_red_mirror(inp):
+    grid = np.array(inp)
+    out = grid.copy()
+
+    cyan_mask = (grid == 8)
+    objects = find_objects(cyan_mask.astype(int))
+
+    for obj in objects:
+        coords = obj  # FIXED
+
+        rs = [r for r, c in coords]
+        cs = [c for r, c in coords]
+
+        rmin, rmax = min(rs), max(rs)
+        cmin, cmax = min(cs), max(cs)
+
+        sub = grid[rmin:rmax+1, cmin:cmax+1]
+
+        red_positions = np.argwhere(sub == 2)
+        if len(red_positions) == 0:
+            continue
+
+        h, w = sub.shape
+
+        # def reflect_vertical(pixels):
+        #     return [(r, w-1-c) for r, c in pixels]
+
+        # def reflect_horizontal(pixels):
+        #     return [(h-1-r, c) for r, c in pixels]
+
+        # Determine axis from cyan box bounding shape
+        if w > h:
+            chosen = [(r, w - 1 - c) for r, c in red_positions]  # vertical mirror
+        else:
+            chosen = [(h - 1 - r, c) for r, c in red_positions]  # horizontal mirror
+
+        for r, c in chosen:
+            if 0 <= r < h and 0 <= c < w:
+                if sub[r, c] != 8:
+                    out[rmin + r, cmin + c] = 2
+
+    return out
 
 class ArcAgent:
     def __init__(self):
@@ -3502,11 +3578,15 @@ class ArcAgent:
         if color_map is not None:
             pred = solve_closed_loops(training_sets, test_input)
             return [pred]
-        # Fast path: two divider 3-panel merge ---
+        # Fast path: two divider 3-panel merge
         if detect_two_dividers_three_segments(training_sets):
             pred = solve_two_dividers_three_segments(training_sets, test_input)
             if pred is not None:
                 return [pred]
+            
+        if detect_cyan_contains_red_mirror(training_sets):
+            pred = solve_cyan_red_mirror(test_input)
+            return [pred]
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

@@ -3646,6 +3646,124 @@ def solve_tile_propagation(grid):
 
     return out
 
+def is_staircase_output(grid):
+    import numpy as np
+
+    prev_len = -1
+
+    for row in grid:
+        nonzero = [v for v in row if v != 0]
+
+        if not nonzero:
+            return False
+
+        # must be single color per row
+        if len(set(nonzero)) != 1:
+            return False
+
+        # must be left-aligned
+        if any(v != 0 for v in row[len(nonzero):]):
+            return False
+
+        # lengths must increase or stay same
+        if len(nonzero) < prev_len:
+            return False
+
+        prev_len = len(nonzero)
+
+    return True
+
+def detect_square_grid_staircase(training_sets):
+    import numpy as np
+
+    def is_full_line(arr):
+        return len(np.unique(arr)) == 1 and arr[0] != 0
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        rows, cols = inp.shape
+
+        # check grid lines exist
+        row_lines = sum(1 for r in range(rows) if is_full_line(inp[r]))
+        col_lines = sum(1 for c in range(cols) if is_full_line(inp[:, c]))
+
+        if row_lines < 2 or col_lines < 2:
+            return False
+
+        # KEY: output must be staircase (as to not be confused with another detector for another problem)
+        if not is_staircase_output(out):
+            return False
+
+    return True
+
+def solve_square_grid_staircase(test_input):
+    import numpy as np
+
+    grid = test_input.copy()
+    rows, cols = grid.shape
+
+    def is_full_line(arr):
+        return len(np.unique(arr)) == 1 and arr[0] != 0
+
+    # detect grid color
+    line_colors = []
+
+    for r in range(rows):
+        if is_full_line(grid[r]):
+            line_colors.append(grid[r, 0])
+
+    for c in range(cols):
+        if is_full_line(grid[:, c]):
+            line_colors.append(grid[0, c])
+
+    if not line_colors:
+        return None
+
+    grid_color = max(set(line_colors), key=line_colors.count)
+
+    # find grid lines
+    row_lines = [r for r in range(rows) if np.all(grid[r] == grid_color)]
+    col_lines = [c for c in range(cols) if np.all(grid[:, c] == grid_color)]
+
+    if len(row_lines) < 3 or len(col_lines) < 3:
+        return None
+
+    color_counts = {}
+
+    # 🔥 scan entire grid for 2x2 blocks (simpler & more robust)
+    for r in range(rows - 1):
+        for c in range(cols - 1):
+            block = grid[r:r+2, c:c+2]
+
+            vals = block.flatten()
+
+            # ignore grid color and zeros
+            if any(v == 0 or v == grid_color for v in vals):
+                continue
+
+            # check if all same color
+            if len(set(vals)) == 1:
+                color = vals[0]
+                color_counts[color] = color_counts.get(color, 0) + 1
+
+    if not color_counts:
+        return None
+
+    # sort by frequency ASCENDING
+    sorted_colors = sorted(color_counts.items(), key=lambda x: x[1])
+
+    height = len(sorted_colors)
+    width = max(count for _, count in sorted_colors)
+
+    result = np.zeros((height, width), dtype=test_input.dtype)
+
+    for r, (color, count) in enumerate(sorted_colors):
+        result[r, :count] = color
+
+    return result
+
 class ArcAgent:
     def __init__(self):
         """
@@ -3813,7 +3931,13 @@ class ArcAgent:
         if detect_cyan_contains_red_mirror(training_sets):
             pred = solve_cyan_red_mirror(test_input)
             return [pred]
-        #Fast path: symmetry detection?
+        #Fast path: create staircase where each color occupies a number of blocks 
+        # equal to how many times it appeared in test_input
+        if detect_square_grid_staircase(training_sets):
+            pred = solve_square_grid_staircase(test_input)
+            if pred is not None:
+                return [pred]
+        #Fast path: symmetry detection problem for patterns split by grid
         if detect_tile_propagation(training_sets):
             pred = solve_tile_propagation_task(test_input)
             if pred is not None:

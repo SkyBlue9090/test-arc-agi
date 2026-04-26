@@ -3402,24 +3402,27 @@ def solve_cyan_red_mirror(inp):
         h, w = sub.shape
 
         cyan_sub = (sub == 8)
+        cyan_coords = np.argwhere(cyan_sub)
 
-        def reflect_vert(pixels):
-            return [(r, w - 1 - c) for r, c in pixels]
+        center_r = np.mean([r for r, c in cyan_coords])
+        center_c = np.mean([c for r, c in cyan_coords])
 
-        def reflect_horiz(pixels):
-            return [(h - 1 - r, c) for r, c in pixels]
+        def reflect_point(r, c, mode):
+            if mode == "vert":
+                rr = r
+                cc = int(round(2 * center_c - c))
+            else:
+                rr = int(round(2 * center_r - r))
+                cc = c
+            return rr, cc
 
         def apply_reflection(pixels, mode):
             new_pixels = set((r, c) for r, c in pixels)
 
             for r, c in pixels:
-                if mode == "vert":
-                    rr, cc = r, w - 1 - c
-                else:
-                    rr, cc = h - 1 - r, c
+                rr, cc = reflect_point(r, c, mode)
 
                 if 0 <= rr < h and 0 <= cc < w:
-                    #  do NOT allow drawing on cyan
                     if not cyan_sub[rr, cc]:
                         new_pixels.add((rr, cc))
 
@@ -3430,20 +3433,14 @@ def solve_cyan_red_mirror(inp):
             score = 0
 
             for r, c in pixels:
-                if mode == "vert":
-                    rr, cc = r, w - 1 - c
-                else:
-                    rr, cc = h - 1 - r, c
+                rr, cc = reflect_point(r, c, mode)
 
-                # Must be inside bounds
                 if not (0 <= rr < h and 0 <= cc < w):
                     continue
 
-                #  CRITICAL: cannot land on cyan
                 if cyan_sub[rr, cc]:
                     continue
 
-                # reward valid symmetric pair
                 if (rr, cc) in pixels:
                     score += 2
                 else:
@@ -3466,6 +3463,189 @@ def solve_cyan_red_mirror(inp):
             if 0 <= r < h and 0 <= c < w:
                 if sub[r, c] != 8:
                     out[rmin + r, cmin + c] = 2
+
+    return out
+
+def detect_tile_propagation(training_sets):
+    import numpy as np
+
+    for arcset in training_sets:
+        grid = arcset.get_input_data().data()
+        h, w = grid.shape
+
+        colors = np.unique(grid)
+        sep_candidates = []
+
+        # find separator candidates
+        for c in colors:
+            if c == 0:
+                continue
+
+            full_rows = any(np.all(grid[r] == c) for r in range(h))
+            full_cols = any(np.all(grid[:, col] == c) for col in range(w))
+
+            if full_rows and full_cols:
+                sep_candidates.append(c)
+
+        if not sep_candidates:
+            return False
+
+        sep = sep_candidates[0]
+
+        # find splits
+        row_lines = [r for r in range(h) if np.all(grid[r] == sep)]
+        col_lines = [c for c in range(w) if np.all(grid[:, c] == sep)]
+
+        # must form grid
+        if len(row_lines) < 1 or len(col_lines) < 1:
+            return False
+
+        # must create multiple tiles
+        if len(row_lines) < 2 or len(col_lines) < 2:
+            return False
+
+        # extract tiles
+        row_splits = [0] + [r+1 for r in row_lines] + [h]
+        col_splits = [0] + [c+1 for c in col_lines] + [w]
+
+        tiles = []
+        for i in range(len(row_splits)-1):
+            for j in range(len(col_splits)-1):
+                r0, r1 = row_splits[i], row_splits[i+1]
+                c0, c1 = col_splits[j], col_splits[j+1]
+                tile = grid[r0:r1, c0:c1]
+                tiles.append(tile)
+
+        # check variation (important!)
+        # if all tiles identical → not this problem
+        first = tiles[0]
+        if all(np.array_equal(first, t) for t in tiles):
+            return False
+
+    return True
+
+def complete_by_symmetry(tile):
+    import numpy as np
+
+    h, w = tile.shape
+    out = tile.copy()
+
+    for r in range(h):
+        for c in range(w):
+            val = tile[r, c]
+            if val == 0:
+                continue
+
+            r2 = h - 1 - r
+            c2 = w - 1 - c
+
+            # fill all symmetric positions
+            out[r2, c] = val
+            out[r, c2] = val
+            out[r2, c2] = val
+
+    return out
+
+def solve_tile_propagation_task(test_input):
+    import numpy as np
+
+    inp = test_input
+    pred = solve_tile_propagation(inp)
+
+    if pred is None:
+        return None
+
+    return [pred]
+
+def solve_tile_propagation(grid):
+    import numpy as np
+
+    h, w = grid.shape
+
+    # 1. find separator color
+    colors, counts = np.unique(grid, return_counts=True)
+    sep_color = None
+
+    for c in colors:
+        if c == 0:
+            continue
+
+        # check full row or column presence
+        if any(np.all(grid[r] == c) for r in range(h)) or \
+           any(np.all(grid[:, c_] == c) for c_ in range(w)):
+            sep_color = c
+            break
+
+    if sep_color is None:
+        return None
+
+    # 2. find row splits
+    row_splits = [0]
+    for r in range(h):
+        if np.all(grid[r] == sep_color):
+            row_splits.append(r+1)
+    if row_splits[-1] != h:
+        row_splits.append(h)
+
+    # 3. find col splits
+    col_splits = [0]
+    for c in range(w):
+        if np.all(grid[:, c] == sep_color):
+            col_splits.append(c+1)
+    if col_splits[-1] != w:
+        col_splits.append(w)
+
+    # 4. extract tiles
+    tiles = []
+    for i in range(len(row_splits)-1):
+        row_tiles = []
+        r0, r1 = row_splits[i], row_splits[i+1]
+        for j in range(len(col_splits)-1):
+            c0, c1 = col_splits[j], col_splits[j+1]
+            tile = grid[r0:r1, c0:c1].copy()
+            row_tiles.append(tile)
+        tiles.append(row_tiles)
+
+    tiles = np.array(tiles, dtype=object)
+
+    # 5. propagate by pixel-wise union (CORRECT LOGIC)
+    for j in range(tiles.shape[1]):
+
+        # group tiles by shape
+        shape_groups = {}
+
+        for i in range(tiles.shape[0]):
+            tile = tiles[i][j]
+            shape = tile.shape
+
+            shape_groups.setdefault(shape, []).append((i, tile))
+
+        # process each shape group
+        for shape, group in shape_groups.items():
+
+            h_t, w_t = shape
+
+            # build merged tile
+            merged = np.zeros(shape, dtype=int)
+
+            for _, tile in group:
+                for r in range(h_t):
+                    for c in range(w_t):
+                        if tile[r, c] != 0:
+                            merged[r, c] = tile[r, c]
+
+            # assign merged tile back to all
+            for i, _ in group:
+                tiles[i][j] = merged.copy()
+
+    # 6. reconstruct grid
+    out = grid.copy()
+
+    for i in range(len(row_splits)-1):
+        r0, r1 = row_splits[i], row_splits[i+1]
+        for j in range(len(col_splits)-1):
+            c0, c1 = col_splits[j], col_splits[j+1]
+            out[r0:r1, c0:c1] = tiles[i][j]
 
     return out
 
@@ -3636,6 +3816,11 @@ class ArcAgent:
         if detect_cyan_contains_red_mirror(training_sets):
             pred = solve_cyan_red_mirror(test_input)
             return [pred]
+        #Fast path: symmetry detection?
+        if detect_tile_propagation(training_sets):
+            pred = solve_tile_propagation_task(test_input)
+            if pred is not None:
+                return pred
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

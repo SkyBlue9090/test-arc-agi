@@ -3476,14 +3476,11 @@ def detect_tile_propagation(training_sets):
         colors = np.unique(grid)
         sep_candidates = []
 
-        # find separator candidates
         for c in colors:
             if c == 0:
                 continue
-
             full_rows = any(np.all(grid[r] == c) for r in range(h))
             full_cols = any(np.all(grid[:, col] == c) for col in range(w))
-
             if full_rows and full_cols:
                 sep_candidates.append(c)
 
@@ -3492,160 +3489,160 @@ def detect_tile_propagation(training_sets):
 
         sep = sep_candidates[0]
 
-        # find splits
         row_lines = [r for r in range(h) if np.all(grid[r] == sep)]
         col_lines = [c for c in range(w) if np.all(grid[:, c] == sep)]
 
-        # must form grid
         if len(row_lines) < 1 or len(col_lines) < 1:
             return False
 
-        # must create multiple tiles
-        if len(row_lines) < 2 or len(col_lines) < 2:
-            return False
-
-        # extract tiles
-        row_splits = [0] + [r+1 for r in row_lines] + [h]
-        col_splits = [0] + [c+1 for c in col_lines] + [w]
+        row_splits = [0] + [r + 1 for r in row_lines] + [h]
+        col_splits = [0] + [c + 1 for c in col_lines] + [w]
 
         tiles = []
-        for i in range(len(row_splits)-1):
-            for j in range(len(col_splits)-1):
-                r0, r1 = row_splits[i], row_splits[i+1]
-                c0, c1 = col_splits[j], col_splits[j+1]
+        for i in range(len(row_splits) - 1):
+            for j in range(len(col_splits) - 1):
+                r0, r1 = row_splits[i], row_splits[i + 1]
+                c0, c1 = col_splits[j], col_splits[j + 1]
                 tile = grid[r0:r1, c0:c1]
                 tiles.append(tile)
 
-        # check variation (important!)
-        # if all tiles identical → not this problem
         first = tiles[0]
         if all(np.array_equal(first, t) for t in tiles):
             return False
 
     return True
 
-def complete_by_symmetry(tile):
-    import numpy as np
-
-    h, w = tile.shape
-    out = tile.copy()
-
-    for r in range(h):
-        for c in range(w):
-            val = tile[r, c]
-            if val == 0:
-                continue
-
-            r2 = h - 1 - r
-            c2 = w - 1 - c
-
-            # fill all symmetric positions
-            out[r2, c] = val
-            out[r, c2] = val
-            out[r2, c2] = val
-
-    return out
 
 def solve_tile_propagation_task(test_input):
-    import numpy as np
-
-    inp = test_input
-    pred = solve_tile_propagation(inp)
-
+    pred = solve_tile_propagation(test_input)
     if pred is None:
         return None
-
     return [pred]
+
 
 def solve_tile_propagation(grid):
     import numpy as np
 
     h, w = grid.shape
 
-    # 1. find separator color
-    colors, counts = np.unique(grid, return_counts=True)
+    # 1. Find separator color
+    colors = np.unique(grid)
     sep_color = None
-
     for c in colors:
         if c == 0:
             continue
-
-        # check full row or column presence
-        if any(np.all(grid[r] == c) for r in range(h)) or \
-           any(np.all(grid[:, c_] == c) for c_ in range(w)):
+        full_rows = any(np.all(grid[r] == c) for r in range(h))
+        full_cols = any(np.all(grid[:, c_] == c) for c_ in range(w))
+        if full_rows and full_cols:
             sep_color = c
             break
 
     if sep_color is None:
         return None
 
-    # 2. find row splits
-    row_splits = [0]
-    for r in range(h):
-        if np.all(grid[r] == sep_color):
-            row_splits.append(r+1)
-    if row_splits[-1] != h:
-        row_splits.append(h)
+    # 2. Find separator lines and splits
+    row_lines = [r for r in range(h) if np.all(grid[r] == sep_color)]
+    col_lines = [c for c in range(w) if np.all(grid[:, c] == sep_color)]
 
-    # 3. find col splits
-    col_splits = [0]
-    for c in range(w):
-        if np.all(grid[:, c] == sep_color):
-            col_splits.append(c+1)
-    if col_splits[-1] != w:
-        col_splits.append(w)
+    row_splits = [0] + [r + 1 for r in row_lines] + [h]
+    col_splits = [0] + [c + 1 for c in col_lines] + [w]
 
-    # 4. extract tiles
-    tiles = []
-    for i in range(len(row_splits)-1):
-        row_tiles = []
+    num_rb = len(row_splits) - 1
+    num_cb = len(col_splits) - 1
+
+    def get_tile(arr, i, j):
         r0, r1 = row_splits[i], row_splits[i+1]
-        for j in range(len(col_splits)-1):
-            c0, c1 = col_splits[j], col_splits[j+1]
-            tile = grid[r0:r1, c0:c1].copy()
-            row_tiles.append(tile)
-        tiles.append(row_tiles)
+        c0, c1 = col_splits[j], col_splits[j+1]
+        return arr[r0:r1, c0:c1]
 
-    tiles = np.array(tiles, dtype=object)
+    def interior_mask(tile):
+        """Returns which rows and cols are NOT pure separator lines."""
+        row_ok = [not np.all(tile[r] == sep_color) for r in range(tile.shape[0])]
+        col_ok = [not np.all(tile[:, c] == sep_color) for c in range(tile.shape[1])]
+        return row_ok, col_ok
 
-    # 5. propagate by pixel-wise union (CORRECT LOGIC)
-    for j in range(tiles.shape[1]):
+    tiles = [[get_tile(grid, i, j).copy() for j in range(num_cb)] for i in range(num_rb)]
+    out_tiles = [[tiles[i][j].copy() for j in range(num_cb)] for i in range(num_rb)]
 
-        # group tiles by shape
-        shape_groups = {}
+    non_sep_colors = [c for c in colors if c != 0 and c != sep_color]
 
-        for i in range(tiles.shape[0]):
-            tile = tiles[i][j]
-            shape = tile.shape
+    for color in non_sep_colors:
+        sources = set()
+        for i in range(num_rb):
+            for j in range(num_cb):
+                if np.any(tiles[i][j] == color):
+                    sources.add((i, j))
 
-            shape_groups.setdefault(shape, []).append((i, tile))
+        if not sources:
+            continue
 
-        # process each shape group
-        for shape, group in shape_groups.items():
+        min_i = min(i for i, j in sources)
+        max_i = max(i for i, j in sources)
+        min_j = min(j for i, j in sources)
+        max_j = max(j for i, j in sources)
 
-            h_t, w_t = shape
+        # Propagate within bounding box, one step at a time from adjacent sources.
+        # Loop until stable to handle chains (A has color -> fills B -> B fills C).
+        changed = True
+        current_sources = set(sources)
+        while changed:
+            changed = False
+            for ti in range(min_i, max_i + 1):
+                for tj in range(min_j, max_j + 1):
+                    if (ti, tj) in current_sources:
+                        continue
 
-            # build merged tile
-            merged = np.zeros(shape, dtype=int)
+                    # Find a directly adjacent source tile and the flip axis
+                    adj = None
+                    flip_axis = None
 
-            for _, tile in group:
-                for r in range(h_t):
-                    for c in range(w_t):
-                        if tile[r, c] != 0:
-                            merged[r, c] = tile[r, c]
+                    if tj - 1 >= 0 and (ti, tj-1) in current_sources:
+                        adj, flip_axis = (ti, tj-1), 1   # h-flip
+                    elif tj + 1 < num_cb and (ti, tj+1) in current_sources:
+                        adj, flip_axis = (ti, tj+1), 1   # h-flip
+                    elif ti - 1 >= 0 and (ti-1, tj) in current_sources:
+                        adj, flip_axis = (ti-1, tj), 0   # v-flip
+                    elif ti + 1 < num_rb and (ti+1, tj) in current_sources:
+                        adj, flip_axis = (ti+1, tj), 0   # v-flip
 
-            # assign merged tile back to all
-            for i, _ in group:
-                tiles[i][j] = merged.copy()
+                    if adj is None:
+                        continue
 
-    # 6. reconstruct grid
+                    src_tile = tiles[adj[0]][adj[1]]
+                    dst_tile = out_tiles[ti][tj]
+
+                    src_row_ok, src_col_ok = interior_mask(src_tile)
+                    dst_row_ok, dst_col_ok = interior_mask(dst_tile)
+
+                    src_rows = [r for r, ok in enumerate(src_row_ok) if ok]
+                    src_cols = [c for c, ok in enumerate(src_col_ok) if ok]
+                    dst_rows = [r for r, ok in enumerate(dst_row_ok) if ok]
+                    dst_cols = [c for c, ok in enumerate(dst_col_ok) if ok]
+
+                    if len(src_rows) != len(dst_rows) or len(src_cols) != len(dst_cols):
+                        continue
+
+                    src_interior = src_tile[np.ix_(src_rows, src_cols)]
+                    src_mask = (src_interior == color)
+                    reflected = np.flip(src_mask, axis=flip_axis)
+
+                    dst_interior = dst_tile[np.ix_(dst_rows, dst_cols)]
+                    empty = (dst_interior == 0)
+                    dst_interior[reflected & empty] = color
+                    for ri, r in enumerate(dst_rows):
+                        for ci, c in enumerate(dst_cols):
+                            dst_tile[r, c] = dst_interior[ri, ci]
+
+                    current_sources.add((ti, tj))
+                    changed = True
+
+    # 4. Reconstruct grid
     out = grid.copy()
-
-    for i in range(len(row_splits)-1):
+    for i in range(num_rb):
         r0, r1 = row_splits[i], row_splits[i+1]
-        for j in range(len(col_splits)-1):
+        for j in range(num_cb):
             c0, c1 = col_splits[j], col_splits[j+1]
-            out[r0:r1, c0:c1] = tiles[i][j]
+            out[r0:r1, c0:c1] = out_tiles[i][j]
 
     return out
 

@@ -3900,6 +3900,218 @@ def solve_4b6b68e5(grid):
 
     return out
 
+def detect_loop_fill_with_boundary(training_sets):
+    """
+    Upgraded: dynamically scouts obj/outer/inner colors using 8-neighbor halo logic.
+    Returns a color_map dict {obj_color: (outer_color, inner_color)} if valid, else False.
+    """
+    color_map = {}
+    found_any = False
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        if inp.shape != out.shape:
+            return False
+
+        in_colors = [int(v) for v in np.unique(inp) if v != 0]
+        if len(in_colors) != 1:
+            return False
+
+        obj_color = in_colors[0]
+
+        # Pass-through example (no closed loops) — valid, skip
+        if np.array_equal(inp, out):
+            continue
+
+        new_colors = set(int(v) for v in np.unique(out) if v != 0) - {obj_color}
+        if len(new_colors) != 2:
+            return False
+
+        h, w = inp.shape
+
+        # Find all connected blobs of obj_color
+        visited_global = np.zeros((h, w), dtype=bool)
+        blobs = []
+        for r in range(h):
+            for c in range(w):
+                if inp[r, c] == obj_color and not visited_global[r, c]:
+                    stack, members = [(r, c)], []
+                    while stack:
+                        y, x = stack.pop()
+                        if not (0 <= y < h and 0 <= x < w): continue
+                        if visited_global[y, x] or inp[y, x] != obj_color: continue
+                        visited_global[y, x] = True
+                        members.append((y, x))
+                        stack += [(y+1,x),(y-1,x),(y,x+1),(y,x-1)]
+                    blobs.append(members)
+
+        outer_votes = {c: 0 for c in new_colors}
+        inner_votes = {c: 0 for c in new_colors}
+
+        dirs8 = [(-1,-1),(-1,0),(-1,1),(0,-1),(0,1),(1,-1),(1,0),(1,1)]
+
+        for blob in blobs:
+            blob_set = set(blob)
+            interior = _interior_cells(inp, blob_set)
+            if not interior:
+                continue
+
+            # Outer halo candidates: non-blob, non-interior cells 8-adjacent to blob
+            outer_candidates = set()
+            for (r, c) in blob_set:
+                for dr, dc in dirs8:
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < h and 0 <= nc < w:
+                        p = (nr, nc)
+                        if p not in blob_set and p not in interior:
+                            outer_candidates.add(p)
+
+            # Inner halo candidates: interior cells 8-adjacent to blob
+            inner_candidates = set()
+            for (r, c) in interior:
+                for dr, dc in dirs8:
+                    if (r + dr, c + dc) in blob_set:
+                        inner_candidates.add((r, c))
+                        break
+
+            for (r, c) in outer_candidates:
+                v = int(out[r, c])
+                if v in outer_votes:
+                    outer_votes[v] += 1
+
+            for (r, c) in inner_candidates:
+                v = int(out[r, c])
+                if v in inner_votes:
+                    inner_votes[v] += 1
+
+        if not any(outer_votes.values()) and not any(inner_votes.values()):
+            return False
+
+        best_outer = max(outer_votes, key=outer_votes.get)
+        best_inner = (new_colors - {best_outer}).pop()
+        # Swap if evidence points the other way
+        if inner_votes[best_inner] == 0 and outer_votes[best_inner] > outer_votes[best_outer]:
+            best_outer, best_inner = best_inner, best_outer
+
+        if obj_color in color_map:
+            if color_map[obj_color] != (best_outer, best_inner):
+                return False
+        else:
+            color_map[obj_color] = (best_outer, best_inner)
+
+        found_any = True
+
+    return color_map if found_any else False
+
+
+def _interior_cells(grid, blob_set):
+    """
+    Returns the set of cells enclosed by blob_set (unreachable from border via 4-neighbors
+    without crossing blob_set).
+    Works with both numpy arrays and plain lists-of-lists.
+    """
+    from collections import deque
+    try:
+        h, w = grid.shape          # numpy
+    except AttributeError:
+        h, w = len(grid), len(grid[0])  # list of lists
+
+    visited = set()
+    q = deque()
+
+    # Seed from all border cells not in blob
+    for r in range(h):
+        for c in (0, w - 1):
+            p = (r, c)
+            if p not in blob_set and p not in visited:
+                visited.add(p)
+                q.append(p)
+    for c in range(w):
+        for r in (0, h - 1):
+            p = (r, c)
+            if p not in blob_set and p not in visited:
+                visited.add(p)
+                q.append(p)
+
+    while q:
+        r, c = q.popleft()
+        for dr, dc in ((-1,0),(1,0),(0,-1),(0,1)):
+            nr, nc = r + dr, c + dc
+            p = (nr, nc)
+            if 0 <= nr < h and 0 <= nc < w and p not in blob_set and p not in visited:
+                visited.add(p)
+                q.append(p)
+
+    return {
+        (r, c)
+        for r in range(h)
+        for c in range(w)
+        if (r, c) not in blob_set and (r, c) not in visited
+    }
+
+
+def solve_loop_fill_with_boundary(grid, color_map):
+    """
+    Upgraded: uses 8-neighbor halos for both inner and outer decoration.
+    Accepts either a numpy array or list-of-lists for grid.
+    color_map: {obj_color: (outer_color, inner_color)}
+    """
+    import numpy as np
+    import copy
+
+    # Normalise to numpy
+    if not isinstance(grid, np.ndarray):
+        grid = np.array(grid)
+
+    h, w = grid.shape
+    out = grid.copy()
+
+    dirs8 = [(-1,-1),(-1,0),(-1,1),(0,-1),(0,1),(1,-1),(1,0),(1,1)]
+
+    for obj_color, (outer_color, inner_color) in color_map.items():
+        visited_global = np.zeros((h, w), dtype=bool)
+
+        for r in range(h):
+            for c in range(w):
+                if grid[r, c] == obj_color and not visited_global[r, c]:
+                    # BFS to find blob
+                    stack, members = [(r, c)], []
+                    while stack:
+                        y, x = stack.pop()
+                        if not (0 <= y < h and 0 <= x < w): continue
+                        if visited_global[y, x] or grid[y, x] != obj_color: continue
+                        visited_global[y, x] = True
+                        members.append((y, x))
+                        stack += [(y+1,x),(y-1,x),(y,x+1),(y,x-1)]
+
+                    blob_set = set(members)
+                    interior = _interior_cells(grid, blob_set)
+
+                    if not interior:
+                        continue  # No enclosed region — leave this blob unchanged
+
+                    # --- Inner halo: interior cells 8-adjacent to blob ---
+                    for (ir, ic) in interior:
+                        for dr, dc in dirs8:
+                            if (ir + dr, ic + dc) in blob_set:
+                                out[ir, ic] = inner_color
+                                break
+
+                    # --- Outer halo: non-blob, non-interior cells 8-adjacent to blob ---
+                    for (br, bc) in blob_set:
+                        for dr, dc in dirs8:
+                            nr, nc = br + dr, bc + dc
+                            p = (nr, nc)
+                            if (0 <= nr < h and 0 <= nc < w
+                                    and p not in blob_set
+                                    and p not in interior):
+                                out[nr, nc] = outer_color
+
+    return out
+
+
 class ArcAgent:
     def __init__(self):
         """
@@ -4052,7 +4264,7 @@ class ArcAgent:
                             result[r, col_idx] = color
                         col_idx += 1
                 return [result]
-        # Fast path: Closed loop recolor (Milestone C)
+        # Fast path: Closed loop recolor (Milestone C) (b2862040.json?)
         color_map = detect_closed_loop_recolor(training_sets)
 
         if color_map is not None:
@@ -4085,6 +4297,20 @@ class ArcAgent:
             pred = solve_4b6b68e5(test_input)
             if pred is not None:
                 return [pred]
+        #Fast path: solve d931c21c.json  
+        # if detect_loop_fill_with_boundary(training_sets):
+        #     pred = solve_loop_fill_with_boundary(test_input)
+        #     if pred is not None:
+        #         return [pred]
+        # Fast path: solve d931c21c.json
+        halo_map = detect_loop_fill_with_boundary(training_sets)
+        if halo_map:
+            in_colors = [int(v) for v in np.unique(test_input) if v != 0]
+            if len(in_colors) == 1 and in_colors[0] in halo_map:
+                pred = solve_loop_fill_with_boundary(test_input, halo_map)
+                if pred is not None:
+                    return [pred]
+        
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

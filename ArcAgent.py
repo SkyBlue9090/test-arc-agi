@@ -3765,115 +3765,6 @@ def solve_square_grid_staircase(test_input):
     return result
 
 
-def detect_fill_loops_problem(training_sets):
-    for arc in training_sets:
-        inp = arc.get_input_data().data()
-        out = arc.get_output_data().data()
-        
-        # Must have same shape
-        if inp.shape != out.shape:
-            return False
-        
-        # Output must have MORE filled pixels than input
-        if (out != 0).sum() <= (inp != 0).sum():
-            return False
-        
-        # There must be enclosed structures (holes)
-        # Check if any zero region disappears
-        if ((inp == 0) & (out != 0)).sum() == 0:
-            return False
-    
-    return True
-
-def solve_fill_loops(grid):
-    import numpy as np
-    from collections import deque, Counter
-    
-    h, w = grid.shape
-    visited = np.zeros((h, w), dtype=bool)
-    result = grid.copy()
-    
-    directions = [(-1,0),(1,0),(0,-1),(0,1)]
-    
-    def in_bounds(r,c):
-        return 0 <= r < h and 0 <= c < w
-    
-    # Step 1: mark outside
-    outside = np.zeros((h, w), dtype=bool)
-    queue = deque()
-    
-    for r in range(h):
-        for c in range(w):
-            if r in (0,h-1) or c in (0,w-1):
-                if grid[r][c] == 0 and not outside[r][c]:
-                    outside[r][c] = True
-                    queue.append((r,c))
-    
-    while queue:
-        r,c = queue.popleft()
-        for dr,dc in directions:
-            nr,nc = r+dr, c+dc
-            if in_bounds(nr,nc) and not outside[nr][nc] and grid[nr][nc] == 0:
-                outside[nr][nc] = True
-                queue.append((nr,nc))
-    
-    # Step 2: process enclosed regions
-    for r in range(h):
-        for c in range(w):
-            if not outside[r][c] and not visited[r][c]:
-                
-                region = []
-                queue = deque([(r,c)])
-                visited[r][c] = True
-                
-                boundary_colors = set()
-                
-                while queue:
-                    cr,cc = queue.popleft()
-                    region.append((cr,cc))
-                    
-                    for dr,dc in directions:
-                        nr,nc = cr+dr, cc+dc
-                        if not in_bounds(nr,nc):
-                            continue
-                        
-                        if outside[nr][nc]:
-                            continue
-                        
-                        if not visited[nr][nc]:
-                            visited[nr][nc] = True
-                            queue.append((nr,nc))
-                        
-                        # collect boundary colors
-                        if grid[nr][nc] != grid[cr][cc]:
-                            if grid[nr][nc] != 0:
-                                boundary_colors.add(grid[nr][nc])
-                
-                # assume single boundary color
-                if not boundary_colors:
-                    continue
-                
-                boundary_color = list(boundary_colors)[0]
-                
-                # Step 3: collect interior colors
-                colors = []
-                for cr,cc in region:
-                    val = grid[cr][cc]
-                    if val != 0 and val != boundary_color:
-                        colors.append(val)
-                
-                if not colors:
-                    continue
-                
-                fill_color = Counter(colors).most_common(1)[0][0]
-                
-                # Step 4: fill ONLY zeros
-                for cr,cc in region:
-                    if grid[cr][cc] == 0:
-                        result[cr][cc] = fill_color
-    
-    return result
-
 def detect_4b6b68e5(training_sets):
     import numpy as np
 
@@ -4187,12 +4078,9 @@ class ArcAgent:
             pred = solve_tile_propagation_task(test_input)
             if pred is not None:
                 return pred
+        
         #Fast path: detect and fill loops that with the color w/ highest amount of
         # pixels inside of the closed loops
-        # if detect_fill_loops_problem(training_sets):
-        #     pred = solve_fill_loops(test_input)
-        #     if pred is not None:
-        #         return pred
         if detect_4b6b68e5(training_sets):
             pred = solve_4b6b68e5(test_input)
             if pred is not None:

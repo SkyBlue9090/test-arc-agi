@@ -4328,6 +4328,199 @@ def solve_e9b4f6fc(input_grid):
 
     return result
 
+def detect_tetris_drop_problem(training_sets):
+    """
+    Detect ARC task 67c52801:
+    Objects are dropped into shelf gaps, possibly rotated,
+    such that each object exactly fits one slot.
+    """
+
+    if not training_sets:
+        return False
+
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        if inp.shape != out.shape:
+            return False
+
+        pred = solve_tetris_drop_problem(inp)
+
+        if pred is None:
+            return False
+
+        if not np.array_equal(pred, out):
+            return False
+
+    return True
+
+
+def solve_tetris_drop_problem(grid):
+    """
+    Solve ARC task 67c52801.
+
+    Floating objects are packed into zero-gaps in the shelf row.
+    Objects may rotate 90 degrees to fit.
+    """
+
+    from itertools import permutations
+    import numpy as np
+
+    h, w = grid.shape
+
+    if h < 2:
+        return None
+
+    floor_row = h - 1
+    shelf_row = h - 2
+
+    # ------------------------------------------------------------------
+    # Validate floor
+    # ------------------------------------------------------------------
+
+    floor_color = int(grid[floor_row, 0])
+
+    if floor_color == 0:
+        return None
+
+    if not np.all(grid[floor_row] == floor_color):
+        return None
+
+    # ------------------------------------------------------------------
+    # Find shelf gaps
+    # ------------------------------------------------------------------
+
+    shelf = grid[shelf_row]
+
+    slots = []
+
+    c = 0
+
+    while c < w:
+
+        if shelf[c] == 0:
+
+            start = c
+
+            while c < w and shelf[c] == 0:
+                c += 1
+
+            slots.append((start, c - 1))
+
+        else:
+            c += 1
+
+    if not slots:
+        return None
+
+    slot_widths = [b - a + 1 for a, b in slots]
+
+    # ------------------------------------------------------------------
+    # Extract floating objects
+    # ------------------------------------------------------------------
+
+    upper = grid[:shelf_row].copy()
+
+    # Ignore floor-colored shelf supports
+    upper[upper == floor_color] = 0
+
+    object_colors = [int(x) for x in np.unique(upper) if x != 0]
+
+    objects = []
+
+    for color in object_colors:
+
+        rows, cols = np.where(upper == color)
+
+        rmin, rmax = rows.min(), rows.max()
+        cmin, cmax = cols.min(), cols.max()
+
+        sub = upper[rmin:rmax+1, cmin:cmax+1].copy()
+
+        objects.append((color, sub))
+
+    # Must match number of slots
+    if len(objects) != len(slots):
+        return None
+
+    # ------------------------------------------------------------------
+    # Search for valid assignment
+    # ------------------------------------------------------------------
+
+    assignment = None
+
+    for perm in permutations(range(len(objects))):
+
+        rotations = []
+
+        valid = True
+
+        for slot_i, obj_i in enumerate(perm):
+
+            slot_w = slot_widths[slot_i]
+
+            _, obj = objects[obj_i]
+
+            oh, ow = obj.shape
+
+            # Fits without rotation
+            if ow == slot_w:
+                rotations.append(False)
+
+            # Fits rotated
+            elif oh == slot_w:
+                rotations.append(True)
+
+            else:
+                valid = False
+                break
+
+        if valid:
+            assignment = (perm, rotations)
+            break
+
+    if assignment is None:
+        return None
+
+    # ------------------------------------------------------------------
+    # Build output
+    # ------------------------------------------------------------------
+
+    out = np.zeros_like(grid)
+
+    # Preserve floor
+    out[floor_row] = grid[floor_row]
+
+    # Preserve shelf supports
+    for c in range(w):
+        if shelf[c] == floor_color:
+            out[shelf_row, c] = floor_color
+
+    perm, rotations = assignment
+
+    for slot_i, obj_i in enumerate(perm):
+
+        slot_start, _ = slots[slot_i]
+
+        color, obj = objects[obj_i]
+
+        placed = np.rot90(obj, 1) if rotations[slot_i] else obj
+
+        ph, pw = placed.shape
+
+        # Bottom-align object onto shelf
+        top_row = shelf_row - ph + 1
+
+        for r in range(ph):
+            for c in range(pw):
+
+                if placed[r, c] != 0:
+
+                    out[top_row + r, slot_start + c] = color
+
+    return out
+
 class ArcAgent:
     def __init__(self):
         """
@@ -4526,10 +4719,14 @@ class ArcAgent:
                 pred = solve_loop_fill_with_boundary(test_input, halo_map)
                 if pred is not None:
                     return [pred]
-        # Fast path:
+        # Fast path: solves e9b4f6fc training problem
         if detect_e9b4f6fc(training_sets):
             return [solve_e9b4f6fc(test_input)]
-        
+        # Fast path: tetris drop packing
+        if detect_tetris_drop_problem(training_sets):
+            pred = solve_tetris_drop_problem(test_input)
+            if pred is not None:
+                return [pred]
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

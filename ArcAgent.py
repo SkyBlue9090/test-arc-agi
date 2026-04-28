@@ -4521,6 +4521,91 @@ def solve_tetris_drop_problem(grid):
 
     return out
 
+def detect_connect_markers_path(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        if inp.shape != out.shape:
+            print("print 3")
+            return False
+
+        in_colors = list(set(inp.flatten()) - {0})
+        if len(in_colors) != 2:
+            print("print 2")
+            return False
+
+        # exactly two single dots in input
+        dots = []
+        for c in in_colors:
+            ys, xs = np.where(inp == c)
+            if len(ys) != 1:
+                print("print 1")
+                return False
+            dots.append((c, int(ys[0]), int(xs[0])))
+
+        out_colors = list(set(out.flatten()) - {0})
+        if len(out_colors) != 3:
+            print("length fail")
+            return False
+
+        line_candidates = [c for c in out_colors if c not in in_colors]
+        if len(line_candidates) != 1:
+            print("candidate fail")
+            return False
+        line_color = line_candidates[0]
+
+        # try both start/end assignments to validate
+        valid = False
+        for i in range(2):
+            start_color, sy, sx = dots[i]
+            end_color, ey, ex   = dots[1 - i]
+
+            pred = solve_connect_markers_path(inp, sy, sx, ey, ex, start_color, end_color, line_color)
+            if pred is not None and np.array_equal(pred, out):
+                valid = True
+                break
+
+        if not valid:
+            print("valid fail")
+            return False
+
+    return True
+
+
+def solve_connect_markers_path(grid, sy, sx, ey, ex, start_color, end_color, line_color):
+    out = grid.copy()
+
+    cy, cx = sy, sx
+
+    row_diff = ey - sy
+    col_diff = ex - sx
+
+    dy = 1 if row_diff > 0 else -1
+    dx = 1 if col_diff > 0 else -1
+
+    diag_steps = min(abs(row_diff), abs(col_diff)) - 1
+    if diag_steps < 0:
+        diag_steps = 0
+
+    for _ in range(diag_steps):
+        cy += dy
+        cx += dx
+        out[cy, cx] = line_color
+
+    while abs(cy - ey) > 1:
+        cy += dy
+        out[cy, cx] = line_color
+
+    while abs(cx - ex) > 1:
+        cx += dx
+        out[cy, cx] = line_color
+
+    out[sy, sx] = start_color
+    out[ey, ex] = end_color
+
+    return out
+
 class ArcAgent:
     def __init__(self):
         """
@@ -4591,6 +4676,43 @@ class ArcAgent:
                     result[nr, nc] = mover_color
                 return [result]
         #following fast paths account for milestone D
+        # Fast path: connect markers (992798f6.json version)
+        if detect_connect_markers_path(training_sets):
+            inp = training_sets[0].get_input_data().data()
+            in_colors = list(set(inp.flatten()) - {0})
+            dots_train = []
+            for c in in_colors:
+                ys, xs = np.where(inp == c)
+                dots_train.append((c, int(ys[0]), int(xs[0])))
+
+            out_colors = list(set(training_sets[0].get_output_data().data().flatten()) - {0})
+            line_color = [c for c in out_colors if c not in in_colors][0]
+
+            # find correct start/end assignment using training data
+            pred = None
+            for i in range(2):
+                start_color, sy_tr, sx_tr = dots_train[i]
+                end_color,   ey_tr, ex_tr = dots_train[1 - i]
+
+                train_pred = solve_connect_markers_path(
+                    inp, sy_tr, sx_tr, ey_tr, ex_tr,
+                    start_color, end_color, line_color
+                )
+                if np.array_equal(train_pred, training_sets[0].get_output_data().data()):
+                    # now extract the SAME colored dots from test_input
+                    ys1, xs1 = np.where(test_input == start_color)
+                    ys2, xs2 = np.where(test_input == end_color)
+                    sy_te, sx_te = int(ys1[0]), int(xs1[0])
+                    ey_te, ex_te = int(ys2[0]), int(xs2[0])
+
+                    pred = solve_connect_markers_path(
+                        test_input, sy_te, sx_te, ey_te, ex_te,
+                        start_color, end_color, line_color
+                    )
+                    break
+
+            if pred is not None:
+                return [pred]
         #Fast path: if both colors are same/combined make the pixel blank 
         # if blank, combined, make pixel color pink
         xor_result = solve_xor_two_halves(training_sets, test_input)
@@ -4727,6 +4849,7 @@ class ArcAgent:
             pred = solve_tetris_drop_problem(test_input)
             if pred is not None:
                 return [pred]
+        
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))
         # Base transforms (always included)

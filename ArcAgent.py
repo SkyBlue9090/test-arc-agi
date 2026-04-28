@@ -4112,6 +4112,222 @@ def solve_loop_fill_with_boundary(grid, color_map):
     return out
 
 
+def get_components(grid):
+    H, W = len(grid), len(grid[0])
+    visited = [[False]*W for _ in range(H)]
+    components = []
+
+    for r in range(H):
+        for c in range(W):
+            if grid[r][c] != 0 and not visited[r][c]:
+                stack = [(r,c)]
+                comp = []
+                visited[r][c] = True
+
+                while stack:
+                    cr, cc = stack.pop()
+                    comp.append((cr, cc))
+
+                    for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
+                        nr, nc = cr+dr, cc+dc
+                        if 0 <= nr < H and 0 <= nc < W:
+                            if grid[nr][nc] != 0 and not visited[nr][nc]:
+                                visited[nr][nc] = True
+                                stack.append((nr,nc))
+
+                components.append(comp)
+
+    return components
+
+def get_inside_components(cropped, border_color):
+    H, W = len(cropped), len(cropped[0])
+    visited = [[False]*W for _ in range(H)]
+    comps = []
+
+    for r in range(H):
+        for c in range(W):
+            if cropped[r][c] != border_color and cropped[r][c] != 0 and not visited[r][c]:
+                stack = [(r,c)]
+                comp = []
+                visited[r][c] = True
+
+                while stack:
+                    cr, cc = stack.pop()
+                    comp.append((cr, cc))
+
+                    for dr, dc in [(-1,0),(1,0),(0,-1),(0,1)]:
+                        nr, nc = cr+dr, cc+dc
+                        if 0 <= nr < H and 0 <= nc < W:
+                            if not visited[nr][nc] and cropped[nr][nc] == cropped[cr][cc]:
+                                visited[nr][nc] = True
+                                stack.append((nr,nc))
+
+                comps.append(comp)
+
+    return comps
+
+def detect_e9b4f6fc(training_sets):
+    for arcset in training_sets:
+        inp = arcset.get_input_data().data()
+        out = arcset.get_output_data().data()
+
+        H, W = len(inp), len(inp[0])
+
+        # get components
+        comps = get_components(inp)
+        if len(comps) < 2:
+            return False
+
+        largest = max(comps, key=len)
+
+        # bounding box of largest
+        min_r = min(r for r,_ in largest)
+        max_r = max(r for r,_ in largest)
+        min_c = min(c for _,c in largest)
+        max_c = max(c for _,c in largest)
+
+        h = max_r - min_r + 1
+        w = max_c - min_c + 1
+
+        # must roughly match output size
+        if not (len(out) == h or len(out) == h-1 or len(out) == h+1):
+            return False
+
+        # check border consistency
+        cropped = [row[min_c:max_c+1] for row in inp[min_r:max_r+1]]
+
+        edges = []
+        for c in range(w):
+            edges.append(cropped[0][c])
+            edges.append(cropped[h-1][c])
+        for r in range(h):
+            edges.append(cropped[r][0])
+            edges.append(cropped[r][w-1])
+
+        border_color = max(set(edges), key=edges.count)
+
+        # ensure border dominates edges
+        if edges.count(border_color) < len(edges) * 0.7:
+            return False
+
+        # ensure there are pixels outside
+        outside_exists = False
+        for r in range(H):
+            for c in range(W):
+                if inp[r][c] != 0:
+                    if not (min_r <= r <= max_r and min_c <= c <= max_c):
+                        outside_exists = True
+
+        if not outside_exists:
+            return False
+
+    return True
+
+def solve_e9b4f6fc(input_grid):
+    H, W = len(input_grid), len(input_grid[0])
+
+    # 1. Find bounding box of large structure
+    components = get_components(input_grid)
+    largest = max(components, key=len)
+
+    min_r = min(r for r,_ in largest)
+    max_r = max(r for r,_ in largest)
+    min_c = min(c for _,c in largest)
+    max_c = max(c for _,c in largest)
+
+    # crop
+    cropped = [row[min_c:max_c+1] for row in input_grid[min_r:max_r+1]]
+
+    # 2. Identify border color (most frequent on edges)
+    edge_vals = []
+    h, w = len(cropped), len(cropped[0])
+
+    for c in range(w):
+        edge_vals.append(cropped[0][c])
+        edge_vals.append(cropped[h-1][c])
+    for r in range(h):
+        edge_vals.append(cropped[r][0])
+        edge_vals.append(cropped[r][w-1])
+
+    border_color = max(set(edge_vals), key=edge_vals.count)
+
+    # 3. Collect colors
+    inside_colors = set()
+    outside_colors = set()
+
+    for r in range(H):
+        for c in range(W):
+            val = input_grid[r][c]
+            if val == 0:
+                continue
+            if min_r <= r <= max_r and min_c <= c <= max_c:
+                if val != border_color:
+                    inside_colors.add(val)
+            else:
+                outside_colors.add(val)
+
+    # 4. Determine replacement colors (robust)
+    # get interior components
+    inside_comps = get_inside_components(cropped, border_color)
+
+    # sort components by vertical position (centroid row)
+    inside_comps.sort(key=lambda comp: sum(r for r,_ in comp)/len(comp))
+
+    # unique colors in that order
+    inside_colors_ordered = []
+    seen = set()
+    for comp in inside_comps:
+        r, c = comp[0]
+        color = cropped[r][c]
+        if color not in seen:
+            inside_colors_ordered.append(color)
+            seen.add(color)
+
+    # replacement colors (FINAL FIX)
+    k = len(inside_colors_ordered)
+
+    # prefer colors outside the square that are NOT already used inside
+    valid_outside = sorted(
+        c for c in outside_colors
+        if c not in inside_colors and c != border_color
+    )
+
+    # fallback if not enough colors
+    if len(valid_outside) < k:
+        valid_outside = sorted(
+            c for c in outside_colors
+            if c != border_color
+        )
+
+    replacement_colors = valid_outside[:k]
+
+    # final safety fallback
+    if len(replacement_colors) < k:
+        replacement_colors = replacement_colors + valid_outside
+        replacement_colors = replacement_colors[:k]
+
+    # build mapping
+    mapping = {}
+    for i, col in enumerate(inside_colors_ordered):
+        mapping[col] = replacement_colors[i]
+
+
+    # 5. Apply mapping
+    result = []
+    for r in range(h):
+        new_row = []
+        for c in range(w):
+            val = cropped[r][c]
+            if val == border_color:
+                new_row.append(val)
+            elif val in mapping:
+                new_row.append(mapping[val])
+            else:
+                new_row.append(val)
+        result.append(new_row)
+
+    return result
+
 class ArcAgent:
     def __init__(self):
         """
@@ -4310,6 +4526,9 @@ class ArcAgent:
                 pred = solve_loop_fill_with_boundary(test_input, halo_map)
                 if pred is not None:
                     return [pred]
+        # Fast path:
+        if detect_e9b4f6fc(training_sets):
+            return [solve_e9b4f6fc(test_input)]
         
         if is_row_fill_problem(training_sets):
             predictions.append(FillRowIfSameEndsOp().apply(test_input))

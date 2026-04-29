@@ -3191,7 +3191,7 @@ def solve_closed_loops(training_sets, test_input):
 
     return result
 
-#solves 
+#solves two-panel 3 divider merge problem
 def detect_two_dividers_three_segments(training_sets):
     for arcset in training_sets:
         inp = arcset.get_input_data().data()

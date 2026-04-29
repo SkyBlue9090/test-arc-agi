@@ -1443,46 +1443,6 @@ class TransformationLibrary:
 
         return result
     @staticmethod
-    def minority_mask_recolor(grid: np.ndarray) -> np.ndarray:
-        vals, counts = np.unique(grid, return_counts=True)
-        nonzero = [(v, c) for v, c in zip(vals, counts) if v != 0]
-
-        if len(nonzero) != 2:
-            return None
-
-        # sort by frequency
-        nonzero.sort(key=lambda x: x[1])
-        minority = nonzero[0][0]
-        majority = nonzero[1][0]
-
-        mask = (grid == minority)
-
-        # --- detect symmetric cross pattern ---
-        coords = np.argwhere(mask)
-        if len(coords) > 0:
-            rows = coords[:, 0]
-            cols = coords[:, 1]
-
-            # check symmetry around center
-            center_r = (rows.min() + rows.max()) // 2
-            center_c = (cols.min() + cols.max()) // 2
-
-            symmetric = True
-            for r, c in coords:
-                if not mask[2*center_r - r, 2*center_c - c]:
-                    symmetric = False
-                    break
-        else:
-            symmetric = False
-
-        # choose fill color
-        fill_color = minority if symmetric else majority
-
-        result = np.zeros_like(grid)
-        result[mask] = fill_color
-
-        return result
-    @staticmethod
     def learned_mask_recolor(grid: np.ndarray, mask_color: int) -> np.ndarray:
         vals = [v for v in np.unique(grid) if v != 0]
         if len(vals) != 2:
@@ -2732,42 +2692,6 @@ def detect_macro_block_expansion(training_sets):
             return None
 
     return {"block_size": 3, "fill_color": 1}
-
-def detect_minority_mask_recolor(training_sets):
-    for arcset in training_sets:
-        inp = arcset.get_input_data().data()
-        out = arcset.get_output_data().data()
-
-        # must be same shape
-        if inp.shape != out.shape:
-            return None
-
-        in_vals = [v for v in np.unique(inp) if v != 0]
-        if len(in_vals) != 2:
-            return None
-
-        out_vals = np.unique(out)
-
-        # output must be binary-like: 0 + one color
-        nonzero_out = [v for v in out_vals if v != 0]
-        if len(nonzero_out) != 1:
-            return None
-
-        target_color = nonzero_out[0]
-
-        # check: output mask matches EXACTLY one of input colors
-        mask = (out == target_color)
-
-        matches_any = False
-        for c in in_vals:
-            if np.array_equal(mask, inp == c):
-                matches_any = True
-                break
-
-        if not matches_any:
-            return None
-
-    return True
 
 
 def infer_mask_color(training_sets):
@@ -4635,8 +4559,7 @@ class ArcAgent:
         This will just be an empty answer the size of the input data;
         delete it before you start adding your own predictions.
         '''
-        # output = np.zeros_like(arc_problem.test_set().get_input_data().data())
-        # predictions.append(output)
+        
         training_sets = arc_problem.training_set()
         test_input = arc_problem.test_set().get_input_data().data()
 
@@ -4649,20 +4572,15 @@ class ArcAgent:
             (arcset.get_input_data().data(), arcset.get_output_data().data())
             for arcset in training_sets
         ]
-        # temporary diagonistics for debugging
+        
         toward_anchor = detect_move_toward_anchor(training_sets)
-        print(f"DEBUG toward_anchor: {toward_anchor}")
         shift_result = detect_pure_shift(training_sets)
-        print(f"DEBUG shift_result: {shift_result}")
         # Fast path: move toward anchor
         toward_anchor = detect_move_toward_anchor(training_sets)
-        print(f"DEBUG about to check toward_anchor: {toward_anchor}")
         if toward_anchor is not None:
-            print("DEBUG entered toward_anchor block")
             mover_color, anchor_color = toward_anchor
             mover_pts = np.argwhere(test_input == mover_color)
             anchor_pts_test = np.argwhere(test_input == anchor_color)
-            #print(f"DEBUG2 mover_pts shape: {mover_pts.shape}, anchor shape: {anchor_pts_test.shape}")
             if len(mover_pts) >= 1 and len(anchor_pts_test) >= 1:
                 mr, mc = int(mover_pts[0][0]), int(mover_pts[0][1])
                 ar, ac = int(anchor_pts_test[0][0]), int(anchor_pts_test[0][1])
@@ -4671,7 +4589,6 @@ class ArcAgent:
                 result = test_input.copy()
                 result[mr, mc] = 0
                 nr, nc = mr + step_r, mc + step_c
-                #print(f"DEBUG3 moving {mover_color} from ({mr},{mc}) to ({nr},{nc})")
                 if 0 <= nr < result.shape[0] and 0 <= nc < result.shape[1]:
                     result[nr, nc] = mover_color
                 return [result]
@@ -4915,7 +4832,7 @@ class ArcAgent:
                 TransformationLibrary.diagonal_rays_from_point
             )
         )
-        # technically a fast path?
+        # technically a fast path (transformation activation for specific circumstance)
         params = detect_macro_block_expansion(training_sets)
         if params:
             pred = TransformationLibrary.expand_points_to_macro_blocks(
@@ -4926,10 +4843,7 @@ class ArcAgent:
             if pred is not None:
                 return [pred]
 
-        # if detect_minority_mask_recolor(training_sets):
-        #     pred = TransformationLibrary.minority_mask_recolor(test_input)
-        #     if pred is not None:
-        #         return [pred]
+        
             
         mask_color = infer_mask_color(training_sets)
 

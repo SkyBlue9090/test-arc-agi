@@ -4750,8 +4750,6 @@ class ArcAgent:
         result = solve_diamond_parity(training_sets, test_input)
         if result is not None:
             return [result]
-        
-
         #Fast path: hollow out filled rectangles, keeping only the border
         hollow_result = solve_hollow_rectangle(training_sets, test_input)
         if hollow_result is not None:
@@ -4828,11 +4826,6 @@ class ArcAgent:
             pred = solve_4b6b68e5(test_input)
             if pred is not None:
                 return [pred]
-        #Fast path: solve d931c21c.json  
-        # if detect_loop_fill_with_boundary(training_sets):
-        #     pred = solve_loop_fill_with_boundary(test_input)
-        #     if pred is not None:
-        #         return [pred]
         # Fast path: solve d931c21c.json
         halo_map = detect_loop_fill_with_boundary(training_sets)
         if halo_map:
@@ -5064,12 +5057,7 @@ class ArcAgent:
             )
         )
 
-        # transforms.append(
-        #     Transformation(
-        #         "diagonal_connect",
-        #         lambda g: DiagonalConnectOp().apply(g)
-        #     )
-        # )
+        
         
         transforms.append(
             Transformation(
@@ -5138,32 +5126,6 @@ class ArcAgent:
                         result[r, c] = val
             return [result]
 
-        # Fast path: minority pixel draws line upward
-        # Try it on training and verify before committing
-        # minority_line_works = True
-        # for arcset in training_sets:
-        #     inp_t = arcset.get_input_data().data()
-        #     out_t = arcset.get_output_data().data()
-        #     if inp_t.shape != out_t.shape:
-        #         minority_line_works = False
-        #         break
-        #     found_t = find_minority_color_pixel(inp_t)
-        #     if not found_t:
-        #         minority_line_works = False
-        #         break
-        #     color_t, (r_t, c_t) = found_t
-        #     pred_t = inp_t.copy()
-        #     pred_t[:r_t, c_t] = color_t
-        #     if not np.array_equal(pred_t, out_t):
-        #         minority_line_works = False
-        #         break
-        # if minority_line_works:
-        #     result = test_input.copy()
-        #     found = find_minority_color_pixel(test_input)
-        #     if found:
-        #         color, (r, c) = found
-        #         result[:r, c] = color
-        #         return [result]
         # Fast path: minority pixel draws line in open direction
         if detect_minority_pixel_line(training_sets):
             result_info = find_minority_line_direction(test_input)
